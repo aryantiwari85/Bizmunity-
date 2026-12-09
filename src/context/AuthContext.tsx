@@ -1,3 +1,4 @@
+import { touchPresence } from '../firebase/socialService';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { User as FirebaseUser, onAuthStateChanged } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
@@ -12,6 +13,8 @@ interface AuthContextType {
   loading: boolean;
   authReady: boolean;
   isNewGoogleUser: boolean;
+  /** v3.1: true once the signed-in user's users/{uid} doc has been read at least once (exists or not). */
+  profileLoaded: boolean;
   pendingGoogleUser: FirebaseUser | null;
   setPendingGoogleUser: (user: FirebaseUser | null) => void;
   setIsNewGoogleUser: (isNew: boolean) => void;
@@ -24,6 +27,7 @@ const AuthContext = createContext<AuthContextType>({
   loading: true,
   authReady: false,
   isNewGoogleUser: false,
+  profileLoaded: false,
   pendingGoogleUser: null,
   setPendingGoogleUser: () => {},
   setIsNewGoogleUser: () => {},
@@ -38,6 +42,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState<boolean>(true);
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [isNewGoogleUser, setIsNewGoogleUser] = useState<boolean>(false);
+  const [profileLoaded, setProfileLoaded] = useState<boolean>(false);
   const [pendingGoogleUser, setPendingGoogleUser] = useState<FirebaseUser | null>(null);
 
   // Validate live Firestore connection on initial boot
@@ -49,6 +54,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let unsubscribeProfile: (() => void) | null = null;
 
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      // v3.1: drop the previous account's listener and wait for this account's profile.
+      if (unsubscribeProfile) {
+        unsubscribeProfile();
+        unsubscribeProfile = null;
+      }
+      setProfileLoaded(false);
       setCurrentUser(user);
       setLoading(false);
       setAuthReady(true);
@@ -63,31 +74,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               const profile = { id: docSnap.id, ...docSnap.data() } as UserProfile;
               setUserProfile(profile);
 
-              // Check and update daily streak
-              const streak = calculateStreakBonus(
-                profile.streakDays || 0,
-                profile.lastActiveDate,
-                new Date().toISOString().split('T')[0]
-              );
-
-              if (streak.bonusPoints > 0) {
-                updateUserProfile(user.uid, {
-                  streakDays: streak.newStreak,
-                  lastActiveDate: new Date().toISOString(),
-                  loyaltyPoints: (profile.loyaltyPoints || 0) + streak.bonusPoints,
-                }).catch(console.error);
-              }
+              // v3: points and streaks are server-computed per community (QR check-ins), so the
+              // old app-side daily login bonus no longer writes points. Only presence is updated here.
+              touchPresence();
             } else {
               setUserProfile(null);
             }
+            setProfileLoaded(true);
           },
           (error) => {
             console.error('Error listening to user profile:', error);
+            setProfileLoaded(true);
           }
         );
       } else {
-        if (unsubscribeProfile) unsubscribeProfile();
         setUserProfile(null);
+        setProfileLoaded(true);
       }
     });
 
@@ -105,6 +107,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loading,
         authReady,
         isNewGoogleUser,
+        profileLoaded,
         pendingGoogleUser,
         setPendingGoogleUser,
         setIsNewGoogleUser,

@@ -1,0 +1,53 @@
+rules_version = '2';
+// Bizmunity Storage rules (v3). Images only (JPG / PNG / WebP), max 10 MB per file.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function isImage() {
+      return request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+    function underSize(mb) { return request.resource.size < mb * 1024 * 1024; }
+
+    // Post images: posts/{uid}/{postId}/{file}. Only the author uploads/deletes.
+    // v3.3.0: while the post is still uploading only the author can read its photos;
+    // everyone signed in can once the post is published (posts/{postId} exists).
+    match /posts/{uid}/{postId}/{fileName} {
+      allow read: if signedIn() && (request.auth.uid == uid
+        || firestore.exists(/databases/(default)/documents/posts/$(postId)));
+      allow create, update: if signedIn() && request.auth.uid == uid && isImage() && underSize(10);
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Chat photos: only the two participants can upload or read.
+    match /chats/{chatId}/{fileName} {
+      function isParticipant() {
+        return signedIn() && request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chatId)).data.participants;
+      }
+      allow read: if isParticipant();
+      // v3.2.1: no photo uploads while the message request is pending (or was declined).
+      function mediaUnlocked() {
+        return firestore.get(/databases/(default)/documents/chats/$(chatId)).data.get('requestStatus', 'none') in ['none', 'accepted'];
+      }
+      allow create: if isParticipant() && mediaUnlocked() && isImage() && underSize(10);
+      allow update, delete: if false;
+    }
+
+    // Profile photos
+    match /avatars/{uid}/{fileName} {
+      allow read: if true;
+      allow write: if signedIn() && request.auth.uid == uid && (request.resource == null || (isImage() && underSize(5)));
+    }
+
+    // Community logo / cover images
+    match /communities/{communityId}/{fileName} {
+      allow read: if true;
+      allow write: if signedIn()
+        && firestore.get(/databases/(default)/documents/communities/$(communityId)).data.ownerId == request.auth.uid
+        && (request.resource == null || (isImage() && underSize(10)));
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

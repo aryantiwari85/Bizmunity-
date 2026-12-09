@@ -1,0 +1,329 @@
+/*
+ * Bizmunity design system (v3.2 UI redesign) — the ONE place colours, type, radius,
+ * shadows and motion timings are defined. Screens use these tokens through Tailwind
+ * utilities (bg-surface, text-muted, bg-navy, text-accent, rounded-card, shadow-float…)
+ * or the CSS variables below. Light theme only.
+ */
+
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('./fonts/inter-latin-ext-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('./fonts/inter-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Light theme only: `dark:` utilities only apply under an explicit .dark class, which the app never sets. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* ---- brand palette (from the brief) ---- */
+  --color-bg: #ffffff;
+  --color-surface: #f7f7f8;
+  --color-surface-2: #f1f1f3;
+  --color-divider: #ececef;
+  --color-ink: #111827;
+  --color-muted: #6b7280;
+  --color-subtle: #9ca3af;
+  --color-navy: #0b1b3f;
+  --color-navy-2: #16275a;
+  --color-accent: #ff7a00;
+  --color-accent-soft: #fff3e8;
+  --color-accent-dark: #e06a00;
+  --color-success: #16a34a;
+  --color-error: #dc2626;
+  --color-like: #ef4444;
+  --color-bronze: #c27a43;
+  --color-silver: #9aa3b2;
+  --color-gold: #e8b100;
+
+  /* ---- legacy palettes remapped so every older screen inherits the new look ---- */
+  /* one accent: orange + amber + yellow all become the brand orange scale */
+  --color-orange-50: #fff7ef;
+  --color-orange-100: #ffedd9;
+  --color-orange-200: #ffd6ad;
+  --color-orange-300: #ffb875;
+  --color-orange-400: #ff9a3d;
+  --color-orange-500: #ff7a00;
+  --color-orange-600: #e86f00;
+  --color-orange-700: #c25c00;
+  --color-orange-800: #9a4a00;
+  --color-orange-900: #7a3b00;
+  --color-amber-50: #fff7ef;
+  --color-amber-100: #ffedd9;
+  --color-amber-200: #ffd6ad;
+  --color-amber-300: #ffb875;
+  --color-amber-400: #ff9a3d;
+  --color-amber-500: #ff7a00;
+  --color-amber-600: #e86f00;
+  --color-amber-700: #c25c00;
+  --color-amber-800: #9a4a00;
+  --color-amber-900: #7a3b00;
+  /* no default blue / purple anywhere: they read as navy */
+  --color-blue-50: #eef1f8;
+  --color-blue-100: #dde3f1;
+  --color-blue-200: #c3cce4;
+  --color-blue-300: #8f9cc2;
+  --color-blue-400: #5a6b9c;
+  --color-blue-500: #16275a;
+  --color-blue-600: #0b1b3f;
+  --color-blue-700: #0b1b3f;
+  --color-sky-50: #eef1f8;
+  --color-sky-100: #dde3f1;
+  --color-sky-400: #5a6b9c;
+  --color-sky-500: #16275a;
+  --color-sky-600: #0b1b3f;
+  --color-indigo-50: #eef1f8;
+  --color-indigo-100: #dde3f1;
+  --color-indigo-500: #16275a;
+  --color-indigo-600: #0b1b3f;
+  --color-violet-50: #eef1f8;
+  --color-violet-100: #dde3f1;
+  --color-violet-500: #16275a;
+  --color-violet-600: #0b1b3f;
+  --color-purple-50: #eef1f8;
+  --color-purple-100: #dde3f1;
+  --color-purple-500: #16275a;
+  --color-purple-600: #0b1b3f;
+  /* neutrals tuned to the brief's greys */
+  --color-zinc-50: #f7f7f8;
+  --color-zinc-100: #f1f1f3;
+  --color-zinc-200: #ececef;
+  --color-zinc-300: #d9d9de;
+  --color-zinc-400: #9ca3af;
+  --color-zinc-500: #6b7280;
+  --color-zinc-600: #4b5563;
+  --color-zinc-700: #374151;
+  --color-zinc-800: #1f2937;
+  --color-zinc-900: #111827;
+  --color-zinc-950: #0b1b3f;
+  --color-gray-50: #f7f7f8;
+  --color-gray-100: #f1f1f3;
+  --color-gray-200: #ececef;
+  --color-gray-500: #6b7280;
+  --color-gray-900: #111827;
+  --color-slate-50: #f7f7f8;
+  --color-slate-100: #f1f1f3;
+  --color-slate-200: #ececef;
+  --color-slate-500: #6b7280;
+  --color-slate-900: #111827;
+  --color-green-500: #16a34a;
+  --color-green-600: #16a34a;
+  --color-emerald-500: #16a34a;
+  --color-emerald-600: #16a34a;
+  --color-red-500: #dc2626;
+  --color-red-600: #dc2626;
+
+  /* ---- type: Inter everywhere, monospace removed (font-mono renders Inter too) ---- */
+  --font-sans: 'Inter', -apple-system, 'SF Pro Text', 'Roboto', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Inter', -apple-system, 'SF Pro Text', 'Roboto', 'Segoe UI', system-ui, sans-serif;
+  --text-display: 1.75rem; /* 28 */
+  --text-display--line-height: 2.125rem;
+  --text-title: 1.25rem; /* 20 */
+  --text-title--line-height: 1.75rem;
+
+  /* ---- radius ---- */
+  --radius-card: 24px;
+  --radius-input: 16px;
+  --radius-tile: 18px;
+  --radius-pill: 9999px;
+
+  /* ---- shadows: almost none; one soft shadow for floating things ---- */
+  --shadow-2xs: none;
+  --shadow-xs: none;
+  --shadow-sm: none;
+  --shadow-md: 0 2px 8px rgb(11 27 63 / 0.05);
+  --shadow-lg: 0 6px 20px rgb(11 27 63 / 0.06);
+  --shadow-xl: 0 10px 30px rgb(11 27 63 / 0.08);
+  --shadow-2xl: 0 16px 40px rgb(11 27 63 / 0.10);
+  --shadow-inner: none;
+  --shadow-float: 0 10px 30px rgb(11 27 63 / 0.10), 0 2px 6px rgb(11 27 63 / 0.04);
+
+  /* ---- motion ---- */
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --animate-shimmer: shimmer 1.4s linear infinite;
+  --animate-shake: shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+  --animate-breathe: breathe 2.8s ease-in-out infinite;
+
+  @keyframes shimmer {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+  }
+  @keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-6px); }
+    40% { transform: translateX(6px); }
+    60% { transform: translateX(-4px); }
+    80% { transform: translateX(3px); }
+  }
+  @keyframes breathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.045); }
+  }
+}
+
+:root {
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --divider: var(--color-divider);
+  --ink: var(--color-ink);
+  --muted: var(--color-muted);
+  --navy: var(--color-navy);
+  --accent: var(--color-accent);
+  /* safe areas: env() plus the variables Capacitor's SystemBars injects in the APK */
+  --sat: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --sab: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  /* height the floating nav occupies, so scroll areas can pad for it */
+  --nav-space: calc(96px + var(--sab));
+  --dur-micro: 150ms;
+  --dur-screen: 260ms;
+  color-scheme: light;
+}
+
+html, body, #root {
+  background: #ffffff;
+}
+body {
+  font-family: var(--font-sans);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior: none;
+}
+
+/* ===== Press feedback (unlayered on purpose so it wins over per-screen utilities) =====
+ * Every button / role=button / .press element scales to 0.96 in ~100ms on press and springs
+ * back with a slight overshoot (~180ms) on release. Uses the `scale` property only, so it
+ * composes with any translate/transform an element already has. */
+button,
+[role='button'],
+[role='tab'],
+.press {
+  transition-property: scale, background-color, color, border-color, opacity, box-shadow, translate;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-spring);
+  touch-action: manipulation;
+}
+button:active:not(:disabled),
+[role='button']:active:not([aria-disabled='true']),
+[role='tab']:active,
+.press:active {
+  scale: 0.96;
+  transition-duration: 100ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* big surfaces (cards, list rows) press a little less so they don't look like they shrink away */
+.press-soft { transition: scale 180ms var(--ease-spring); }
+.press-soft:active { scale: 0.98; transition-duration: 100ms; }
+/* legacy clickable divs */
+.cursor-pointer:not(button):not(.press):not(.press-soft):not(.no-press) { transition-property: scale, background-color, color, border-color, opacity; transition-duration: 180ms; transition-timing-function: var(--ease-spring); }
+.cursor-pointer:not(button):not(.press):not(.press-soft):not(.no-press):active { scale: 0.98; transition-duration: 100ms; }
+.no-press:active, .no-press { scale: none; }
+
+/* visible keyboard focus (in the base layer so utilities like focus:outline-none still win) */
+@layer base {
+  :where(button, a, input, textarea, select, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+/* ds Input draws its own animated ring around the whole field */
+.ds-field :focus-visible { outline: none; }
+
+/* hide scrollbars on horizontal rails but keep scrolling */
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
+.pb-nav { padding-bottom: var(--nav-space) !important; }
+.pt-safe { padding-top: var(--sat); }
+.pb-safe { padding-bottom: var(--sab); }
+
+/* Reduced motion: movement becomes simple fades / instant */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+  button:active, [role='button']:active, .press:active, .press-soft:active, .cursor-pointer:active { scale: none !important; }
+  .animate-breathe, .animate-shimmer { animation: none !important; }
+}
+
+/* ===== design-system component CSS ===== */
+@keyframes ds-ripple { from { transform: scale(0); opacity: 0.55; } to { transform: scale(1); opacity: 0; } }
+.ds-ripple { animation: ds-ripple 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+/* input focus ring: a pseudo-element that fades + settles in (opacity/transform only) */
+.ds-field::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid var(--color-accent);
+  opacity: 0;
+  transform: scale(1.015);
+  transition: opacity 160ms var(--ease-out-soft), transform 160ms var(--ease-out-soft);
+  pointer-events: none;
+}
+.ds-field:focus-within::after { opacity: 1; transform: scale(1); }
+.ds-field-error::after { border-color: var(--color-error); opacity: 1; transform: scale(1); }
+/* story ring: one gentle sweep the first time it is seen */
+@keyframes ring-in { from { transform: rotate(-90deg) scale(0.92); opacity: 0.2; } to { transform: rotate(0) scale(1); opacity: 1; } }
+.story-ring-in { animation: ring-in 700ms var(--ease-out-soft) both; }
+
+
+/* ===== v3.4.0 global polish: no default browser/Android look anywhere ===== */
+/* (in the base layer so per-screen Tailwind utilities still win) */
+@layer base {
+  * { -webkit-tap-highlight-color: transparent; }
+  html { accent-color: var(--color-accent); }
+  ::selection { background: rgba(255, 122, 0, 0.22); }
+  /* mouse/touch focus never draws the default outline; keyboard focus keeps the orange ring */
+  :focus:not(:focus-visible) { outline: none; }
+  /* app-wide: hide default scrollbars (scrolling still works everywhere) */
+  * { scrollbar-width: none; }
+  *::-webkit-scrollbar { width: 0; height: 0; display: none; }
+  /* any native control that still exists is drawn in brand colours instead of system teal/blue */
+  select, button { -webkit-appearance: none; appearance: none; }
+  input[type='checkbox'], input[type='radio'] {
+    appearance: none; -webkit-appearance: none; width: 20px; height: 20px; flex-shrink: 0;
+    border: 2px solid #cfd2da; background: #fff; display: inline-grid; place-content: center; transition: background-color 150ms, border-color 150ms;
+  }
+  input[type='checkbox'] { border-radius: 6px; }
+  input[type='radio'] { border-radius: 9999px; }
+  input[type='checkbox']:checked, input[type='radio']:checked { border-color: var(--color-accent); background: var(--color-accent); }
+  input[type='checkbox']:checked::after { content: ''; width: 10px; height: 6px; border: 2.5px solid #fff; border-top: 0; border-right: 0; transform: translateY(-1px) rotate(-45deg); }
+  input[type='radio']:checked::after { content: ''; width: 8px; height: 8px; border-radius: 9999px; background: #fff; }
+  input[type='number']::-webkit-inner-spin-button, input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+}
+/* brand spinner (orange arc on a soft track) */
+@keyframes bz-spin { to { transform: rotate(360deg); } }
+.bz-spinner { display: inline-block; border-radius: 9999px; border: 2.5px solid rgba(255, 122, 0, 0.18); border-top-color: var(--color-accent); animation: bz-spin 700ms linear infinite; will-change: transform; }
+.bz-spinner-white { border-color: rgba(255, 255, 255, 0.25); border-top-color: #fff; }
+.bz-spinner-navy { border-color: rgba(11, 27, 63, 0.15); border-top-color: var(--color-navy); }
+/* brand skeleton shimmer (transform-only) */
+@keyframes bz-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.bz-skeleton { position: relative; overflow: hidden; background: #eef0f3; }
+.bz-skeleton::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent); animation: bz-shimmer 1.3s ease-in-out infinite; }
+.bz-skeleton-dark { background: rgba(255, 255, 255, 0.08); }
+.bz-skeleton-dark::after { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.12), transparent); }
+/* post viewer helpers */
+@keyframes bz-hint-bob { 0%, 100% { transform: translateY(0); opacity: 0.9; } 50% { transform: translateY(-10px); opacity: 1; } }
+.bz-hint-bob { animation: bz-hint-bob 1.2s ease-in-out infinite; }
+@keyframes bz-heart-burst { 0% { transform: translate(-50%, -50%) scale(0.2); opacity: 0; } 15% { transform: translate(-50%, -50%) scale(1.25); opacity: 1; } 30% { transform: translate(-50%, -50%) scale(0.95); } 45% { transform: translate(-50%, -50%) scale(1.05); opacity: 1; } 100% { transform: translate(-50%, -80%) scale(1); opacity: 0; } }
+.bz-heart-burst { animation: bz-heart-burst 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+@media (prefers-reduced-motion: reduce) {
+  .bz-hint-bob, .bz-skeleton::after { animation: none !important; }
+}
+@keyframes bz-pop { 0% { transform: scale(0.6); } 55% { transform: scale(1.25); } 100% { transform: scale(1); } }

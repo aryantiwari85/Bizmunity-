@@ -10,7 +10,6 @@ import {
   Loader2,
   AlertCircle,
   CheckCircle,
-  Phone,
 } from 'lucide-react';
 import { registerWithEmail, checkUsernameAvailable, signInWithGoogle } from '../../firebase/authService';
 import { compressImage } from '../../utils/imageCompressor';
@@ -20,7 +19,7 @@ import { useAuth } from '../../context/AuthContext';
 interface RegisterScreenProps {
   onSuccess: (isNewUser?: boolean) => void;
   onGoToLogin: () => void;
-  onGoToPhone: () => void;
+  onGoToPhone?: () => void;
 }
 
 export const RegisterScreen: React.FC<RegisterScreenProps> = ({
@@ -81,13 +80,13 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
         setUsernameStatus({
           checking: false,
           available: true,
-          message: '✅ Username Available',
+          message: 'Username available',
         });
       } else {
         setUsernameStatus({
           checking: false,
           available: false,
-          message: '❌ Username Already Taken',
+          message: 'Username already taken',
         });
       }
     }, 350);
@@ -157,43 +156,43 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
   };
 
   return (
-    <div className="flex-1 bg-white dark:bg-zinc-950 flex flex-col justify-between p-6 text-zinc-900 dark:text-white overflow-y-auto">
+    <div className="flex-1 bg-white flex flex-col justify-between p-6 text-ink overflow-y-auto">
       <div>
         {/* Top Header with Back & Step */}
         <div className="flex items-center justify-between pt-1 mb-5">
           <button
             onClick={step > 1 ? () => setStep((s) => (s - 1) as any) : onGoToLogin}
-            className="p-1 -ml-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition"
+            className="p-1 -ml-1 text-subtle hover:text-muted transition"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
 
           <BizmunityLogo size="xs" showText={false} />
 
-          <span className="text-xs font-bold text-orange-600 dark:text-orange-400">
+          <span className="text-xs font-bold text-accent">
             Step {step} of 5
           </span>
         </div>
 
         {/* Step Progress Line */}
-        <div className="w-full h-1.5 bg-zinc-100 dark:bg-zinc-850 rounded-full overflow-hidden mb-6">
+        <div className="w-full h-1.5 bg-surface rounded-full overflow-hidden mb-6">
           <div
-            className="h-full bg-gradient-to-r from-amber-500 to-orange-600 transition-all duration-300"
+            className="h-full bg-navy transition-all duration-300"
             style={{ width: `${(step / 5) * 100}%` }}
           />
         </div>
 
         {/* Step Headings */}
         <div className="mb-6">
-          <h2 className="text-2xl font-black text-zinc-900 dark:text-white tracking-tight">
+          <h2 className="text-2xl font-bold text-ink tracking-tight">
             {step === 1 && 'Create your account'}
             {step === 2 && 'Choose unique username'}
             {step === 3 && 'Secure your account'}
             {step === 4 && 'What is your full name?'}
             {step === 5 && 'Add profile photo'}
           </h2>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-            {step === 1 && 'Sign up with Google, Phone, or continue with your email.'}
+          <p className="text-xs text-muted mt-1">
+            {step === 1 && 'Sign up with Google, or continue with your email.'}
             {step === 2 && 'Usernames are unique across Bizmunity (@aryan, @founder).'}
             {step === 3 && 'Create a strong password with at least 6 characters.'}
             {step === 4 && 'This name will appear on your posts, circles, and verified profile.'}
@@ -202,14 +201,14 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="p-3 mb-4 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 text-xs flex items-start gap-2">
+          <div className="p-3 mb-4 rounded-xl bg-red-50 border border-red-200 text-red-600 text-xs flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{errorMsg}</span>
           </div>
         )}
 
         {successMsg && (
-          <div className="p-3 mb-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2">
+          <div className="p-3 mb-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 text-xs flex items-center gap-2">
             <CheckCircle className="w-4 h-4 shrink-0" />
             <span>{successMsg}</span>
           </div>
@@ -222,7 +221,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
               type="button"
               onClick={handleGoogleRegister}
               disabled={loading}
-              className="w-full py-3 px-4 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-850 text-zinc-800 dark:text-zinc-200 font-semibold rounded-2xl shadow-sm transition flex items-center justify-center gap-3 text-xs"
+              className="w-full py-3 px-4 border border-divider bg-white hover:bg-surface text-ink font-semibold rounded-2xl shadow-sm transition flex items-center justify-center gap-3 text-xs"
             >
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
                 <path
@@ -245,22 +244,12 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
               <span>Continue with Google</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onGoToPhone}
-              disabled={loading}
-              className="w-full py-3 px-4 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-850 text-zinc-800 dark:text-zinc-200 font-semibold rounded-2xl shadow-sm transition flex items-center justify-center gap-2.5 text-xs"
-            >
-              <Phone className="w-4 h-4 text-orange-500 shrink-0" />
-              <span>Continue with Phone Number</span>
-            </button>
-
             <div className="relative flex py-2 items-center">
-              <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
-              <span className="flex-shrink mx-3 text-[11px] font-bold uppercase tracking-widest text-zinc-400">
+              <div className="flex-grow border-t border-divider"></div>
+              <span className="flex-shrink mx-3 text-[11px] font-bold uppercase tracking-widest text-subtle">
                 OR EMAIL
               </span>
-              <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
+              <div className="flex-grow border-t border-divider"></div>
             </div>
           </div>
         )}
@@ -270,11 +259,11 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
           {/* Step 1: Email */}
           {step === 1 && (
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+              <label className="block text-xs font-semibold text-ink mb-1">
                 Your Email Address
               </label>
               <div className="relative">
-                <Mail className="absolute left-3.5 top-3 w-4 h-4 text-zinc-400" />
+                <Mail className="absolute left-3.5 top-3 w-4 h-4 text-subtle" />
                 <input
                   type="email"
                   required
@@ -282,7 +271,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="founder@company.com"
-                  className="w-full pl-10 pr-3 py-2.5 text-xs rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  className="w-full pl-10 pr-3 py-2.5 text-xs rounded-input border border-transparent bg-surface text-ink focus:outline-none focus:border-accent"
                 />
               </div>
             </div>
@@ -291,11 +280,11 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
           {/* Step 2: Choose Username with Realtime Check */}
           {step === 2 && (
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+              <label className="block text-xs font-semibold text-ink mb-1">
                 Unique @username
               </label>
               <div className="relative">
-                <div className="absolute left-3.5 top-3 text-xs font-bold text-zinc-400">@</div>
+                <div className="absolute left-3.5 top-3 text-xs font-bold text-subtle">@</div>
                 <input
                   type="text"
                   required
@@ -305,10 +294,10 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                     setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
                   }
                   placeholder="aryan, founder, bizmunity"
-                  className="w-full pl-8 pr-10 py-2.5 text-xs rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 font-mono"
+                  className="w-full pl-8 pr-10 py-2.5 text-xs rounded-input border border-transparent bg-surface text-ink focus:outline-none focus:border-accent font-mono"
                 />
                 {usernameStatus.checking && (
-                  <Loader2 className="absolute right-3.5 top-3 w-4 h-4 text-zinc-400 animate-spin" />
+                  <Loader2 className="absolute right-3.5 top-3 w-4 h-4 text-subtle animate-spin" />
                 )}
               </div>
 
@@ -317,8 +306,8 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 <div
                   className={`mt-2 p-2 rounded-lg text-xs font-bold flex items-center gap-1.5 ${
                     usernameStatus.available
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/40'
-                      : 'bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800/40'
+                      ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
+                      : 'bg-red-50 text-red-600 border border-red-200'
                   }`}
                 >
                   <span>{usernameStatus.message}</span>
@@ -330,11 +319,11 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
           {/* Step 3: Create Password */}
           {step === 3 && (
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+              <label className="block text-xs font-semibold text-ink mb-1">
                 Create Password
               </label>
               <div className="relative">
-                <Lock className="absolute left-3.5 top-3 w-4 h-4 text-zinc-400" />
+                <Lock className="absolute left-3.5 top-3 w-4 h-4 text-subtle" />
                 <input
                   type="password"
                   required
@@ -342,7 +331,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="At least 6 characters"
-                  className="w-full pl-10 pr-3 py-2.5 text-xs rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  className="w-full pl-10 pr-3 py-2.5 text-xs rounded-input border border-transparent bg-surface text-ink focus:outline-none focus:border-accent"
                 />
               </div>
             </div>
@@ -351,11 +340,11 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
           {/* Step 4: Full Name */}
           {step === 4 && (
             <div>
-              <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
+              <label className="block text-xs font-semibold text-ink mb-1">
                 Your Full Name
               </label>
               <div className="relative">
-                <User className="absolute left-3.5 top-3 w-4 h-4 text-zinc-400" />
+                <User className="absolute left-3.5 top-3 w-4 h-4 text-subtle" />
                 <input
                   type="text"
                   required
@@ -363,7 +352,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Aryan Tiwari"
-                  className="w-full pl-10 pr-3 py-2.5 text-xs rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500"
+                  className="w-full pl-10 pr-3 py-2.5 text-xs rounded-input border border-transparent bg-surface text-ink focus:outline-none focus:border-accent"
                 />
               </div>
             </div>
@@ -373,12 +362,12 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
           {step === 5 && (
             <div className="flex flex-col items-center py-2">
               <label className="relative cursor-pointer group mb-4">
-                <div className="w-24 h-24 rounded-full border-2 border-dashed border-orange-500/50 overflow-hidden flex items-center justify-center bg-zinc-50 dark:bg-zinc-900 group-hover:border-orange-500 transition">
+                <div className="w-24 h-24 rounded-full border-2 border-dashed border-orange-500/50 overflow-hidden flex items-center justify-center bg-surface group-hover:border-orange-500 transition">
                   {avatarBase64 ? (
                     <img src={avatarBase64} alt="Avatar" className="w-full h-full object-cover" />
                   ) : (
-                    <div className="flex flex-col items-center gap-1 text-zinc-400">
-                      <Camera className="w-7 h-7 text-orange-500" />
+                    <div className="flex flex-col items-center gap-1 text-subtle">
+                      <Camera className="w-7 h-7 text-accent" />
                       <span className="text-[10px] font-semibold">Upload Photo</span>
                     </div>
                   )}
@@ -392,20 +381,20 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
               </label>
 
               {/* Review summary */}
-              <div className="w-full p-3.5 bg-zinc-50 dark:bg-zinc-900/70 rounded-2xl border border-zinc-200 dark:border-zinc-800 text-xs space-y-1.5">
+              <div className="w-full p-3.5 bg-surface rounded-2xl border border-divider text-xs space-y-1.5">
                 <div className="flex justify-between items-center">
-                  <span className="text-zinc-500">Name:</span>
-                  <span className="font-semibold text-zinc-900 dark:text-white">{fullName}</span>
+                  <span className="text-muted">Name:</span>
+                  <span className="font-semibold text-ink">{fullName}</span>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-zinc-500">Username:</span>
-                  <span className="font-bold text-orange-600 dark:text-orange-400">
+                  <span className="text-muted">Username:</span>
+                  <span className="font-bold text-accent">
                     @{username.replace(/^@/, '')}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-zinc-500">Email:</span>
-                  <span className="font-medium text-zinc-700 dark:text-zinc-300">{email}</span>
+                  <span className="text-muted">Email:</span>
+                  <span className="font-medium text-ink">{email}</span>
                 </div>
               </div>
             </div>
@@ -415,7 +404,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
           <button
             type="submit"
             disabled={loading || (step === 2 && !usernameStatus.available)}
-            className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white font-bold rounded-2xl shadow-md shadow-orange-500/25 disabled:opacity-50 transition flex items-center justify-center gap-2 text-xs mt-2"
+            className="w-full py-3 px-4 bg-navy text-white font-bold rounded-full disabled:opacity-50 transition flex items-center justify-center gap-2 text-xs mt-2"
           >
             {loading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -431,11 +420,11 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
       </div>
 
       {/* Bottom Sign In Link */}
-      <div className="pt-6 border-t border-zinc-100 dark:border-zinc-900 text-center text-xs">
-        <span className="text-zinc-500 dark:text-zinc-400">Already have an account? </span>
+      <div className="pt-6 border-t border-divider text-center text-xs">
+        <span className="text-muted">Already have an account? </span>
         <button
           onClick={onGoToLogin}
-          className="text-orange-600 dark:text-orange-400 font-bold hover:underline"
+          className="text-accent font-bold hover:underline"
         >
           Sign In
         </button>

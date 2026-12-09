@@ -23,6 +23,8 @@ import {
   createReward,
   redeemReward,
 } from '../firebase/firestoreService';
+import { confirmDialog } from '../android/ds/ConfirmDialog';
+import { toast } from '../android/ds/Toast';
 
 interface LoyaltyViewProps {
   offers: Offer[];
@@ -93,17 +95,17 @@ export const LoyaltyView: React.FC<LoyaltyViewProps> = ({
     }
 
     if (currentPoints < reward.pointsCost) {
-      alert(`You need ${reward.pointsCost} points for this reward, but have ${currentPoints} points.`);
+      toast(`You need ${reward.pointsCost} points for this reward, but have ${currentPoints} points.`, 'error', 3600);
       return;
     }
 
-    if (confirm(`Redeem "${reward.title}" for ${reward.pointsCost} points?`)) {
+    if (await confirmDialog({ title: `Redeem "${reward.title}"?`, description: `This uses ${reward.pointsCost} points.`, confirmLabel: 'Redeem' })) {
       setRedeemingId(reward.id);
       try {
         await redeemReward(reward);
         setActiveTab('history');
       } catch (err: any) {
-        alert(err.message || 'Redemption failed.');
+        toast(err.message || 'Redemption failed.', 'error');
       } finally {
         setRedeemingId(null);
       }

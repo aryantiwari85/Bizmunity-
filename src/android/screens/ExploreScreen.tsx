@@ -1,7 +1,20 @@
-import React, { useState, useMemo } from 'react';
-import { Search, Compass, Users, Tag, ArrowRight, FileText, Sparkles, X, User, Shield, MessageSquare, Heart, Award } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { m } from 'motion/react';
+import { Search, X, SlidersHorizontal, Users, FileText, Lock, Compass, Check, ArrowRight } from 'lucide-react';
 import { Community, Post, UserProfile } from '../../types/bizmunity';
 import { matchesQuery } from '../../utils/bizmunityLogic';
+import { useAuth } from '../../context/AuthContext';
+import { joinCommunityCall } from '../../firebase/communityService';
+import { followUser, unfollowUser } from '../../firebase/socialService';
+import { postImagesOf, MultiImageIcon, GridTile } from '../components/PostMedia';
+import { Chip, ChipRail } from '../ds/Chip';
+import { Avatar } from '../ds/Avatar';
+import { EmptyState } from '../ds/Card';
+import { BottomSheet } from '../ds/BottomSheet';
+import { SectionTitle, VerifiedTick, plural } from '../ds/Bits';
+import { toast } from '../ds/Toast';
+import { haptic } from '../ds/haptics';
+import { listItem } from '../ds/motion';
 
 interface ExploreScreenProps {
   communities: Community[];
@@ -11,18 +24,14 @@ interface ExploreScreenProps {
   onPostClick: (post: Post) => void;
   onCreatorClick?: (userId: string) => void;
   onOpenAuth: () => void;
+  /** v3.2: "See all" communities (the full Communities list, incl. create community) */
+  onOpenCommunities?: () => void;
+  joinedCommunityIds?: string[];
+  followingIds?: Set<string>;
 }
 
-const TRENDING_TOPICS = [
-  '#AIMarketing',
-  '#BootstrappedFounders',
-  '#CoffeeLovers',
-  '#CreatorEconomy',
-  '#TechStartups',
-  '#RetailBoutique',
-  '#LoyaltyPerks',
-  '#DirectToConsumer',
-];
+const FALLBACK_TOPICS = ['#Food', '#Fitness', '#Coffee', '#Offers', '#Events', '#LocalBusiness', '#Startups'];
+type Filter = 'all' | 'communities' | 'posts' | 'creators';
 
 export const ExploreScreen: React.FC<ExploreScreenProps> = ({
   communities,
@@ -32,304 +41,305 @@ export const ExploreScreen: React.FC<ExploreScreenProps> = ({
   onPostClick,
   onCreatorClick,
   onOpenAuth,
+  onOpenCommunities,
+  joinedCommunityIds = [],
+  followingIds,
 }) => {
+  const { currentUser } = useAuth();
   const [search, setSearch] = useState('');
-  const [activeFilter, setActiveFilter] = useState<'all' | 'communities' | 'posts' | 'creators'>('all');
+  const [activeFilter, setActiveFilter] = useState<Filter>('all');
+  const [sheet, setSheet] = useState(false);
+  const [sort, setSort] = useState<'popular' | 'newest'>('popular');
 
   const matchedCommunities = useMemo(() => {
-    if (!search.trim()) return communities.slice(0, 6);
-    return communities.filter((c) =>
-      matchesQuery(search, c.name, c.handle, c.description, c.category, c.location)
-    );
-  }, [communities, search]);
+    const list = !search.trim() ? communities : communities.filter((c) => matchesQuery(search, c.name, c.handle, c.description, c.category, c.location));
+    return [...list].sort((a, b) => (sort === 'newest' ? new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime() : (b.memberCount || 0) - (a.memberCount || 0)));
+  }, [communities, search, sort]);
 
   const matchedPosts = useMemo(() => {
-    if (!search.trim()) return posts.slice(0, 10);
-    return posts.filter((p) =>
-      matchesQuery(search, p.content, p.authorName, p.authorUsername, p.communityName, p.type)
-    );
+    const list = !search.trim() ? posts : posts.filter((p) => matchesQuery(search, p.content, p.authorName, p.authorUsername, p.communityName, p.type));
+    return list.filter((p) => postImagesOf(p).length > 0);
   }, [posts, search]);
 
   const matchedCreators = useMemo(() => {
-    if (!search.trim()) return creators.slice(0, 8);
-    return creators.filter((c) =>
-      matchesQuery(search, c.name, c.username, c.bio, c.badge, c.location)
-    );
-  }, [creators, search]);
+    const list = !search.trim() ? creators.slice(0, 12) : creators.filter((c) => matchesQuery(search, c.name, c.username, c.bio, c.badge, c.location));
+    return list.filter((c) => (c.uid || c.id) !== currentUser?.uid);
+  }, [creators, search, currentUser?.uid]);
+
+  // trending topics = the hashtags people actually use, most used first
+  const topics = useMemo(() => {
+    const count = new Map<string, number>();
+    posts.forEach((p) => (p.content.match(/#[\p{L}\p{N}_]+/gu) || []).forEach((t) => count.set(t, (count.get(t) || 0) + 1)));
+    const real = [...count.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+    return (real.length >= 4 ? real : [...real, ...FALLBACK_TOPICS.filter((t) => !real.includes(t))]).slice(0, 10);
+  }, [posts]);
+
+  const show = (f: Filter) => activeFilter === 'all' || activeFilter === f;
 
   return (
-    <div className="flex-1 flex flex-col bg-zinc-50 dark:bg-zinc-950 overflow-hidden">
-      {/* Top Search Bar Header */}
-      <div className="p-4 bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800/80 space-y-2.5">
-        <div className="relative">
-          <Search className="absolute left-3.5 top-3 w-4 h-4 text-zinc-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search communities, posts, creators..."
-            className="w-full pl-10 pr-9 py-2.5 text-xs rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 font-medium"
-          />
-          {search && (
-            <button
-              onClick={() => setSearch('')}
-              className="absolute right-3 top-3 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-
-        {/* Filter Pills with Counts */}
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none text-xs font-semibold">
-          <button
-            onClick={() => setActiveFilter('all')}
-            className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-              activeFilter === 'all'
-                ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-sm'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-            }`}
-          >
-            All
-          </button>
-          <button
-            onClick={() => setActiveFilter('communities')}
-            className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-              activeFilter === 'communities'
-                ? 'bg-orange-600 text-white shadow-sm'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-            }`}
-          >
-            Communities ({matchedCommunities.length})
-          </button>
-          <button
-            onClick={() => setActiveFilter('posts')}
-            className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-              activeFilter === 'posts'
-                ? 'bg-orange-600 text-white shadow-sm'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-            }`}
-          >
-            Posts ({matchedPosts.length})
-          </button>
-          <button
-            onClick={() => setActiveFilter('creators')}
-            className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-              activeFilter === 'creators'
-                ? 'bg-orange-600 text-white shadow-sm'
-                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-            }`}
-          >
-            Creators ({matchedCreators.length})
-          </button>
-        </div>
-      </div>
-
-      {/* Main Results Stream */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-5 pb-20">
-        {/* Trending Tags pills */}
-        {!search && (
-          <div className="space-y-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5 text-orange-500" />
-              Trending Topics
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {TRENDING_TOPICS.map((tag) => (
-                <button
-                  key={tag}
-                  onClick={() => setSearch(tag.replace('#', ''))}
-                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs text-orange-600 dark:text-orange-400 font-medium hover:border-orange-500 transition active:scale-95"
-                >
-                  {tag}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* 1. Communities Section */}
-        {(activeFilter === 'all' || activeFilter === 'communities') && (
-          <div className="space-y-2.5">
-            <h3 className="font-bold text-xs text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5 text-orange-500" />
-              Communities ({matchedCommunities.length})
-            </h3>
-
-            {matchedCommunities.length === 0 ? (
-              <p className="text-xs text-zinc-400 py-2">No matching communities found.</p>
-            ) : (
-              <div className="space-y-2">
-                {matchedCommunities.map((c) => (
-                  <div
-                    key={c.id}
-                    onClick={() => onCommunityClick(c.id)}
-                    className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between cursor-pointer hover:border-orange-500 transition shadow-sm active:scale-[0.99]"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-11 h-11 rounded-xl bg-orange-500 text-white flex items-center justify-center font-bold text-sm shrink-0 overflow-hidden shadow-sm">
-                        {c.logoUrl ? (
-                          <img src={c.logoUrl} alt={c.name} className="w-full h-full object-cover" />
-                        ) : (
-                          c.name.charAt(0)
-                        )}
-                      </div>
-                      <div>
-                        <h4 className="font-bold text-xs text-zinc-900 dark:text-white flex items-center gap-1">
-                          {c.name}
-                          {c.verified && <Shield className="w-3 h-3 text-orange-500 fill-orange-500/20" />}
-                        </h4>
-                        <p className="text-[10px] text-zinc-400 font-mono">
-                          @{c.handle} · <span className="text-orange-600 dark:text-orange-400 font-semibold">{c.category}</span>
-                        </p>
-                        <span className="text-[10px] text-zinc-500">
-                          {c.memberCount || 1} members · {c.followerCount || 0} followers
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400">
-                        Visit
-                      </span>
-                      <ArrowRight className="w-4 h-4 text-zinc-400" />
-                    </div>
-                  </div>
-                ))}
-              </div>
+    <div className="flex flex-1 flex-col overflow-hidden bg-white" data-testid="explore-screen">
+      <header className="shrink-0 space-y-3 bg-white px-4 pb-3 pt-3">
+        <h1 className="text-display font-bold tracking-tight text-ink">Explore</h1>
+        <div className="flex items-center gap-2">
+          <div className="ds-field relative flex h-12 flex-1 items-center gap-2.5 rounded-full bg-surface px-4">
+            <Search className="h-5 w-5 shrink-0 text-subtle" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search businesses, posts, people…"
+              aria-label="Search"
+              className="min-w-0 flex-1 bg-transparent text-[15px] text-ink placeholder:text-subtle focus:outline-none"
+            />
+            {search && (
+              <button type="button" onClick={() => setSearch('')} aria-label="Clear search" className="-mr-2 flex h-9 w-9 items-center justify-center rounded-full text-subtle">
+                <X className="h-4 w-4" />
+              </button>
             )}
           </div>
+          <button type="button" onClick={() => setSheet(true)} aria-label="Filters" className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-surface text-ink">
+            <SlidersHorizontal className="h-5 w-5" />
+          </button>
+        </div>
+        <ChipRail>
+          {(['all', 'communities', 'posts', 'creators'] as Filter[]).map((f) => (
+            <Chip key={f} active={activeFilter === f} onClick={() => setActiveFilter(f)} className={activeFilter === f ? '!bg-navy' : ''}>
+              {f === 'all' ? 'All' : f[0].toUpperCase() + f.slice(1)}
+            </Chip>
+          ))}
+        </ChipRail>
+      </header>
+
+      <div className="flex-1 space-y-6 overflow-y-auto overscroll-contain pb-nav pt-1">
+        {activeFilter === 'all' && !search && (
+          <section>
+            <SectionTitle title="Trending topics" />
+            <ChipRail className="mt-2.5 px-4">
+              {topics.map((t) => (
+                <Chip key={t} tone="outline" onClick={() => setSearch(t.replace('#', ''))}>
+                  {t}
+                </Chip>
+              ))}
+            </ChipRail>
+          </section>
         )}
 
-        {/* 2. Creators & Founders Section */}
-        {(activeFilter === 'all' || activeFilter === 'creators') && (
-          <div className="space-y-2.5 pt-1">
-            <h3 className="font-bold text-xs text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-              <User className="w-3.5 h-3.5 text-orange-500" />
-              Creators & Founders ({matchedCreators.length})
-            </h3>
+        {show('communities') && (
+          <section>
+            <SectionTitle title={search ? 'Communities' : 'Popular communities'} action={onOpenCommunities ? 'See all' : undefined} onAction={onOpenCommunities} />
+            <div className="mt-2 space-y-2.5 px-4">
+              {matchedCommunities.length === 0 ? (
+                <p className="py-3 text-sm text-muted">No communities match “{search}”.</p>
+              ) : (
+                matchedCommunities.slice(0, activeFilter === 'communities' ? 50 : 3).map((c, i) => (
+                  <CommunityRow
+                    key={c.id}
+                    c={c}
+                    index={i}
+                    joined={joinedCommunityIds.includes(c.id) || c.ownerId === currentUser?.uid}
+                    signedIn={!!currentUser}
+                    onOpen={() => onCommunityClick(c.id)}
+                    onAuth={onOpenAuth}
+                  />
+                ))
+              )}
+            </div>
+          </section>
+        )}
 
-            {matchedCreators.length === 0 ? (
-              <p className="text-xs text-zinc-400 py-2">No matching creators found.</p>
+        {show('creators') && matchedCreators.length > 0 && (
+          <section>
+            <SectionTitle title="Top creators" />
+            <div className="no-scrollbar mt-2.5 flex gap-3 overflow-x-auto px-4 pb-1">
+              {matchedCreators.map((cr, i) => (
+                <CreatorCard
+                  key={cr.uid || cr.id}
+                  creator={cr}
+                  index={i}
+                  following={!!followingIds?.has(cr.uid || cr.id)}
+                  signedIn={!!currentUser}
+                  onOpen={() => onCreatorClick?.(cr.uid || cr.id)}
+                  onAuth={onOpenAuth}
+                />
+              ))}
+              <span className="w-1 shrink-0" />
+            </div>
+          </section>
+        )}
+
+        {show('posts') && (
+          <section>
+            <SectionTitle title={search ? 'Posts' : 'Popular posts'} />
+            {matchedPosts.length === 0 ? (
+              <EmptyState icon={<FileText />} title="No posts found" text={search ? 'Try another word or hashtag.' : 'Posts with photos will show up here.'} className="py-8" />
             ) : (
-              <div className="space-y-2">
-                {matchedCreators.map((creator) => {
-                  const uid = creator.uid || creator.id;
+              <div className="mt-2.5 grid grid-cols-3 gap-1 px-4">
+                {matchedPosts.slice(0, 30).map((p, i) => {
+                  const imgs = postImagesOf(p);
                   return (
-                    <div
-                      key={uid}
-                      onClick={() => onCreatorClick?.(uid)}
-                      className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between cursor-pointer hover:border-orange-500 transition shadow-sm active:scale-[0.99]"
+                    <m.button
+                      key={p.id}
+                      type="button"
+                      variants={listItem}
+                      initial="hidden"
+                      animate="show"
+                      custom={i}
+                      onClick={() => onPostClick(p)}
+                      aria-label={`Open post by ${p.communityName || p.authorName}`}
+                      className={`relative aspect-[4/5] overflow-hidden bg-surface-2 ${i === 0 ? 'rounded-tl-2xl' : ''} ${i === 2 ? 'rounded-tr-2xl' : ''}`}
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="w-11 h-11 rounded-full bg-gradient-to-tr from-amber-500 to-orange-600 text-white flex items-center justify-center font-bold text-sm shrink-0 overflow-hidden shadow-sm">
-                          {creator.avatar ? (
-                            <img src={creator.avatar} alt={creator.name} className="w-full h-full object-cover" />
-                          ) : (
-                            creator.name?.charAt(0) || 'U'
-                          )}
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <h4 className="font-bold text-xs text-zinc-900 dark:text-white">
-                              {creator.name}
-                            </h4>
-                            {creator.badge && (
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400">
-                                {creator.badge}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[10px] text-zinc-400 font-mono">
-                            @{creator.username || 'creator'}
-                          </p>
-                          {creator.bio && (
-                            <p className="text-[10px] text-zinc-500 line-clamp-1 max-w-[200px]">
-                              {creator.bio}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCreatorClick?.(uid);
-                        }}
-                        className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-orange-500 hover:text-white transition"
-                      >
-                        Profile
-                      </button>
-                    </div>
+                      <GridTile post={p} />
+                      <MultiImageIcon count={imgs.length} />
+                    </m.button>
                   );
                 })}
               </div>
             )}
-          </div>
+          </section>
         )}
 
-        {/* 3. Posts & Deals Section */}
-        {(activeFilter === 'all' || activeFilter === 'posts') && (
-          <div className="space-y-2.5 pt-1">
-            <h3 className="font-bold text-xs text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5 text-orange-500" />
-              Posts & Offers ({matchedPosts.length})
-            </h3>
-
-            {matchedPosts.length === 0 ? (
-              <p className="text-xs text-zinc-400 py-2">No matching posts found.</p>
-            ) : (
-              <div className="space-y-2">
-                {matchedPosts.map((post) => (
-                  <div
-                    key={post.id}
-                    onClick={() => onPostClick(post)}
-                    className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl cursor-pointer hover:border-orange-500 transition shadow-sm space-y-2 active:scale-[0.99]"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-full bg-orange-100 dark:bg-orange-950/60 text-orange-600 flex items-center justify-center font-bold text-[10px] overflow-hidden">
-                          {post.authorAvatar ? (
-                            <img src={post.authorAvatar} alt={post.authorName} className="w-full h-full object-cover" />
-                          ) : (
-                            post.authorName.charAt(0)
-                          )}
-                        </div>
-                        <div>
-                          <span className="font-bold text-xs text-zinc-900 dark:text-white block leading-tight">
-                            {post.authorName}
-                          </span>
-                          <span className="text-[10px] text-zinc-400 font-mono">
-                            in {post.communityName}
-                          </span>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-950/70 text-orange-600 dark:text-orange-400 uppercase tracking-wider">
-                        {post.type}
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-zinc-700 dark:text-zinc-300 line-clamp-2 leading-relaxed">
-                      {post.content}
-                    </p>
-
-                    <div className="flex items-center gap-3 text-[10px] text-zinc-400 pt-1 border-t border-zinc-100 dark:border-zinc-800">
-                      <span className="flex items-center gap-1">
-                        <Heart className="w-3 h-3 text-rose-500 fill-rose-500" /> {post.likesCount || 0}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <MessageSquare className="w-3 h-3 text-zinc-400" /> {post.commentsCount || 0}
-                      </span>
-                      <span className="ml-auto text-[9px] text-zinc-400">
-                        {new Date(post.createdAt || post.timestamp || Date.now()).toLocaleDateString()}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+        {search && matchedCommunities.length === 0 && matchedPosts.length === 0 && matchedCreators.length === 0 && (
+          <EmptyState icon={<Compass />} title="Nothing found" text={`We couldn't find anything for “${search}”.`} />
         )}
       </div>
+
+      <BottomSheet open={sheet} onClose={() => setSheet(false)} title="Filters" maxHeight="60%">
+        <div className="space-y-5 px-5 pb-6 pt-2">
+          <div>
+            <p className="mb-2 text-sm font-semibold text-ink">Show</p>
+            <div className="flex flex-wrap gap-2">
+              {(['all', 'communities', 'posts', 'creators'] as Filter[]).map((f) => (
+                <Chip key={f} tone="soft" active={activeFilter === f} onClick={() => setActiveFilter(f)}>
+                  {f === 'all' ? 'Everything' : f[0].toUpperCase() + f.slice(1)}
+                </Chip>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="mb-2 text-sm font-semibold text-ink">Sort communities</p>
+            <div className="flex gap-2">
+              <Chip tone="soft" active={sort === 'popular'} onClick={() => setSort('popular')}>
+                Most members
+              </Chip>
+              <Chip tone="soft" active={sort === 'newest'} onClick={() => setSort('newest')}>
+                Newest
+              </Chip>
+            </div>
+          </div>
+          <button type="button" onClick={() => setSheet(false)} className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-navy text-sm font-semibold text-white">
+            Show results <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+      </BottomSheet>
     </div>
   );
 };
+
+/** Popular community row with an optimistic Join → Joined morph (private ones open the page). */
+const CommunityRow: React.FC<{ c: Community; index: number; joined: boolean; signedIn: boolean; onOpen: () => void; onAuth: () => void }> = ({ c, index, joined, signedIn, onOpen, onAuth }) => {
+  const [local, setLocal] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const isJoined = local ?? joined;
+  const isPrivate = c.type === 'private';
+  const join = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!signedIn) return onAuth();
+    if (isJoined || isPrivate) return onOpen();
+    haptic();
+    setLocal(true); // optimistic
+    setBusy(true);
+    try {
+      await joinCommunityCall({ communityId: c.id });
+      toast(`Joined ${c.name}`, 'success');
+    } catch (err: any) {
+      setLocal(null); // roll back
+      toast(err?.message || 'Could not join. Try again.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <m.div variants={listItem} initial="hidden" animate="show" custom={index} onClick={onOpen} role="button" tabIndex={0} className="press-soft flex cursor-pointer items-center gap-3 rounded-card bg-surface p-3">
+      <span className="relative h-16 w-16 shrink-0 overflow-hidden rounded-2xl bg-navy">
+        {c.logoUrl ? <img src={c.logoUrl} alt="" loading="lazy" className="h-full w-full object-cover" /> : <span className="flex h-full w-full items-center justify-center text-xl font-bold text-white">{c.name.charAt(0)}</span>}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1 text-[15px] font-semibold text-ink">
+          <span className="truncate">{c.name}</span>
+          {c.verified && <VerifiedTick size={15} />}
+          {isPrivate && <Lock className="h-3.5 w-3.5 shrink-0 text-muted" aria-label="Private" />}
+        </p>
+        <p className="truncate text-xs text-muted">{c.category}</p>
+        <p className="truncate text-xs text-muted">
+          {plural(c.memberCount || 1, 'member')} · {plural(c.postsCount || 0, 'post')}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={join}
+        disabled={busy}
+        aria-pressed={isJoined}
+        className={`relative h-9 shrink-0 overflow-hidden rounded-full px-3.5 text-[13px] font-semibold transition-colors duration-200 ${isJoined ? 'bg-white text-ink border border-divider' : 'bg-navy text-white'}`}
+      >
+        <m.span key={isJoined ? 'j' : isPrivate ? 'v' : 'n'} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }} className="flex items-center gap-1">
+          {isJoined ? (
+            <>
+              <Check className="h-4 w-4" /> Joined
+            </>
+          ) : isPrivate ? (
+            'View'
+          ) : (
+            'Join'
+          )}
+        </m.span>
+      </button>
+    </m.div>
+  );
+};
+
+/** Creator card with an optimistic Follow → Following morph (uses the app's existing follow logic). */
+const CreatorCard: React.FC<{ creator: UserProfile; index: number; following: boolean; signedIn: boolean; onOpen: () => void; onAuth: () => void }> = ({ creator, index, following, signedIn, onOpen, onAuth }) => {
+  const [local, setLocal] = useState<'following' | 'requested' | 'none' | null>(null);
+  const state = local ?? (following ? 'following' : 'none');
+  const uid = creator.uid || creator.id;
+  const toggle = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!signedIn) return onAuth();
+    haptic();
+    const prev = local;
+    try {
+      if (state === 'none') {
+        setLocal(creator.isPrivate ? 'requested' : 'following');
+        const res = await followUser(creator);
+        setLocal(res === 'requested' ? 'requested' : 'following');
+      } else {
+        setLocal('none');
+        await unfollowUser(uid);
+      }
+    } catch {
+      setLocal(prev);
+      toast('Could not update follow. Try again.', 'error');
+    }
+  };
+  return (
+    <m.div variants={listItem} initial="hidden" animate="show" custom={index} className="flex w-[108px] shrink-0 flex-col items-center text-center">
+      <button type="button" onClick={onOpen} className="flex flex-col items-center" aria-label={`Open ${creator.name}`}>
+        <Avatar src={creator.avatar} name={creator.name} size={64} />
+        <span className="mt-2 w-full truncate text-sm font-semibold text-ink">{creator.name}</span>
+        <span className="w-full truncate text-xs text-muted">@{creator.username}</span>
+      </button>
+      <button
+        type="button"
+        onClick={toggle}
+        aria-pressed={state !== 'none'}
+        className={`mt-2 h-9 w-full rounded-full text-sm font-semibold transition-colors duration-200 ${state === 'none' ? 'bg-navy text-white' : 'bg-white text-ink border border-divider'}`}
+      >
+        <m.span key={state} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }} className="inline-block">
+          {state === 'none' ? 'Follow' : state === 'requested' ? 'Requested' : 'Following'}
+        </m.span>
+      </button>
+    </m.div>
+  );
+};
+
+export default ExploreScreen;

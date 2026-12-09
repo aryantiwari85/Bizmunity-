@@ -1,27 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import QRCode from 'qrcode';
-import {
-  X,
-  Share2,
-  Download,
-  Bookmark,
-  Scan,
-  Check,
-  Building2,
-  QrCode,
-  User,
-  ChevronDown,
-  Plus,
-  RefreshCw,
-  Sparkles,
-  Flame,
-  ShieldCheck,
-  CheckCircle2,
-} from 'lucide-react';
+import { X, Share2, Download, Bookmark, ScanLine, Check, QrCode, ChevronDown, Plus, RefreshCw, Flame } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { BizmunityLogo } from './BizmunityLogo';
 import { Community } from '../types/bizmunity';
 import { regenerateCommunityCheckInCode } from '../firebase/firestoreService';
+import { AnimatePresence, m } from 'motion/react';
+import { Avatar, Button, IconButton, SegmentedControl, toast, SPRING_SHEET, EASE } from '../android/ds';
+import { confirmDialog } from '../android/ds/ConfirmDialog';
 
 interface UserQRCodeModalProps {
   isOpen: boolean;
@@ -145,38 +131,60 @@ export const UserQRCodeModal: React.FC<UserQRCodeModalProps> = ({
 
   if (!isOpen) return null;
 
-  if (!currentUser) {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fade-in select-none">
-        <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl w-full max-w-sm overflow-hidden shadow-2xl p-6 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-orange-500/10 text-orange-600 mx-auto flex items-center justify-center">
-            <QrCode className="w-8 h-8" />
-          </div>
-          <div>
-            <h3 className="font-black text-lg text-zinc-900 dark:text-white">Your Permanent Personal QR</h3>
-            <p className="text-xs text-zinc-500 mt-1">
-              Sign in to view, share, download, and scan personal, community, and check-in QR codes.
-            </p>
-          </div>
-          <div className="space-y-2 pt-2">
-            <button
-              onClick={() => {
-                onClose();
-                onOpenAuth?.();
-              }}
-              className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-bold rounded-2xl shadow-lg shadow-orange-500/25 text-xs active:scale-95 transition"
-            >
-              Sign In to View QR
-            </button>
-            <button
-              onClick={onClose}
-              className="w-full py-2.5 text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300 text-xs font-semibold"
-            >
-              Cancel
-            </button>
-          </div>
+  const backdrop = (children: React.ReactNode, label: string) => (
+    <m.div
+      className="fixed inset-0 z-50 flex select-none items-end justify-center bg-[#0b1b3f]/45"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.2 }}
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={label}
+    >
+      <m.div
+        className="flex max-h-[94vh] w-full max-w-[520px] flex-col overflow-hidden rounded-t-[28px] bg-white shadow-float"
+        style={{ paddingBottom: 'var(--sab, env(safe-area-inset-bottom))' }}
+        initial={{ y: '100%' }}
+        animate={{ y: 0, transition: SPRING_SHEET }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex shrink-0 justify-center pt-2.5">
+          <span className="h-1.5 w-10 rounded-full bg-divider" />
         </div>
-      </div>
+        {children}
+      </m.div>
+    </m.div>
+  );
+
+  if (!currentUser) {
+    return backdrop(
+      <div className="space-y-5 px-6 pb-6 pt-6 text-center">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-accent-soft text-accent">
+          <QrCode className="h-7 w-7" />
+        </div>
+        <div>
+          <h3 className="text-title font-bold text-ink">Your personal QR</h3>
+          <p className="mx-auto mt-1 max-w-[280px] text-sm text-muted">Sign in to view, share, download and scan profile, community and check-in QR codes.</p>
+        </div>
+        <div className="space-y-2">
+          <Button
+            full
+            size="lg"
+            arrow
+            onClick={() => {
+              onClose();
+              onOpenAuth?.();
+            }}
+          >
+            Sign in to view QR
+          </Button>
+          <Button full variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+        </div>
+      </div>,
+      'Your QR'
     );
   }
 
@@ -204,6 +212,7 @@ export const UserQRCodeModal: React.FC<UserQRCodeModalProps> = ({
     } else {
       navigator.clipboard.writeText(text);
       setCopied(true);
+      toast('Copied to clipboard', 'success');
       setTimeout(() => setCopied(false), 2000);
     }
   };
@@ -226,215 +235,129 @@ export const UserQRCodeModal: React.FC<UserQRCodeModalProps> = ({
 
   const handleSave = () => {
     setSavedSuccess(true);
+    toast('QR saved', 'success');
     setTimeout(() => setSavedSuccess(false), 2000);
   };
 
   const handleRegenerateCheckIn = async () => {
     if (!selectedCommunity) return;
-    if (
-      confirm(
-        `Regenerate Check-In QR for "${selectedCommunity.name}"? Previous printed QR codes will no longer work.`
-      )
-    ) {
+    const ok = await confirmDialog({
+      title: 'Regenerate check-in QR?',
+      description: `Any QR code you already printed for "${selectedCommunity.name}" will stop working.`,
+      confirmLabel: 'Regenerate',
+      variant: 'default',
+    });
+    if (ok) {
       setRegenerating(true);
       try {
         const newCode = await regenerateCommunityCheckInCode(selectedCommunity.id);
         setLocalCheckInCode(newCode);
+        toast('New check-in QR is live', 'success');
       } catch (err: any) {
-        alert(err.message || 'Failed to regenerate code');
+        toast(err.message || 'Failed to regenerate code', 'error');
       } finally {
         setRegenerating(false);
       }
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fade-in select-none">
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl w-full max-w-sm overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
-        {/* Top Header */}
-        <div className="px-5 pt-4 pb-3 flex items-center justify-between border-b border-zinc-100 dark:border-zinc-800">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-sm">
-              <QrCode className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-black text-zinc-900 dark:text-white leading-tight">
-                Bizmunity QR Hub
-              </h2>
-              <p className="text-[10px] text-zinc-400">
-                {activeTab === 'profile'
-                  ? 'Permanent Profile QR'
-                  : activeTab === 'community'
-                  ? 'Community Hub QR'
-                  : 'Customer Check-In QR'}
-              </p>
-            </div>
-          </div>
+  const tabOptions: { value: 'profile' | 'community' | 'checkin'; label: React.ReactNode }[] = [
+    { value: 'profile', label: 'Profile' },
+    { value: 'community', label: 'Community' },
+    { value: 'checkin', label: 'Check-in' },
+  ];
+  const title = activeTab === 'profile' ? 'My Profile QR' : activeTab === 'community' ? 'Community QR' : 'Check-in QR';
+  const targetName =
+    activeTab === 'profile' ? userProfile?.name || currentUser.displayName || 'Bizmunity Member' : selectedCommunity?.name || 'Community';
+  const targetHandle = activeTab === 'profile' ? userProfile?.username || 'member' : selectedCommunity?.handle || 'circle';
+  const commLogo = (c: Community, size: number) => <Avatar src={c.logoUrl} name={c.name} size={size} rounded="tile" />;
+  const actionBtn = 'flex flex-col items-center gap-1.5 text-xs font-medium text-ink';
+  const actionIcon = 'flex h-14 w-14 items-center justify-center rounded-full bg-surface text-ink [&>svg]:h-[22px] [&>svg]:w-[22px]';
 
-          <button
-            onClick={onClose}
-            className="p-1.5 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded-full hover:bg-zinc-100 dark:hover:bg-zinc-800"
-          >
-            <X className="w-5 h-5" />
-          </button>
+  return backdrop(
+    <>
+      {/* Header */}
+      <div className="flex shrink-0 items-center gap-3 px-4 pb-3 pt-2">
+        <BizmunityLogo size="sm" showText={false} tone="light" />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-title font-bold text-ink">{title}</h2>
+          <p className="truncate text-xs text-muted">
+            {activeTab === 'profile' ? 'Your permanent profile QR' : activeTab === 'community' ? 'Opens your community page' : 'Customers scan to check in'}
+          </p>
         </div>
+        <IconButton label="Close" tone="surface" onClick={onClose}>
+          <X className="h-5 w-5" />
+        </IconButton>
+      </div>
 
-        {/* Tab Selector: Only 3 QR types */}
-        {hasCommunities && (
-          <div className="p-2 bg-zinc-100 dark:bg-zinc-950 flex gap-1 border-b border-zinc-200 dark:border-zinc-800/80">
-            {/* Tab 1: Profile QR */}
+      {hasCommunities && (
+        <div className="shrink-0 px-4 pb-3">
+          <SegmentedControl
+            id="qr-tabs"
+            options={tabOptions}
+            value={activeTab}
+            onChange={(v) => {
+              setActiveTab(v);
+              setShowCommunityPicker(false);
+            }}
+          />
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pb-4">
+        {/* Community selector for the Community and Check-in QRs */}
+        {(activeTab === 'community' || activeTab === 'checkin') && selectedCommunity && (
+          <div className="relative">
             <button
-              onClick={() => {
-                setActiveTab('profile');
-                setShowCommunityPicker(false);
-              }}
-              className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-                activeTab === 'profile'
-                  ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400 shadow-sm'
-                  : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
-              }`}
+              type="button"
+              onClick={() => userCommunities.length > 1 && setShowCommunityPicker(!showCommunityPicker)}
+              aria-expanded={showCommunityPicker}
+              className={`flex w-full items-center gap-3 rounded-input bg-surface p-3 text-left ${userCommunities.length > 1 ? 'press-soft' : 'cursor-default'}`}
             >
-              <User className="w-3.5 h-3.5" />
-              <span>Profile</span>
-            </button>
-
-            {/* Tab 2: Community QR */}
-            <button
-              onClick={() => {
-                setActiveTab('community');
-                setShowCommunityPicker(false);
-              }}
-              className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-                activeTab === 'community'
-                  ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400 shadow-sm'
-                  : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
-              }`}
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              <span>Community</span>
-            </button>
-
-            {/* Tab 3: Check-In QR */}
-            <button
-              onClick={() => {
-                setActiveTab('checkin');
-                setShowCommunityPicker(false);
-              }}
-              className={`flex-1 py-1.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-                activeTab === 'checkin'
-                  ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400 shadow-sm'
-                  : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
-              }`}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Check-In</span>
-            </button>
-          </div>
-        )}
-
-        {/* Scrollable Main Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {/* COMMUNITY SELECTOR (Google Pay / PhonePe style) for Community & Check-In tabs */}
-          {(activeTab === 'community' || activeTab === 'checkin') && selectedCommunity && (
-            <div className="relative">
-              <div className="flex items-center justify-between mb-1 px-1">
-                <span className="text-[10px] uppercase tracking-wider font-extrabold text-zinc-400">
-                  Current Community
-                </span>
-                {userCommunities.length > 1 && (
-                  <span className="text-[10px] font-bold text-orange-600 dark:text-orange-400 flex items-center gap-0.5">
-                    ▼ {selectedCommunity.name}
-                  </span>
-                )}
+              {commLogo(selectedCommunity, 40)}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-ink">{selectedCommunity.name}</p>
+                <p className="truncate text-xs text-muted">@{selectedCommunity.handle}</p>
               </div>
+              {userCommunities.length > 1 && (
+                <span className="flex shrink-0 items-center gap-1 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-ink">
+                  Change
+                  <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-200 ${showCommunityPicker ? 'rotate-180' : ''}`} />
+                </span>
+              )}
+            </button>
 
-              <button
-                type="button"
-                onClick={() => userCommunities.length > 1 && setShowCommunityPicker(!showCommunityPicker)}
-                className={`w-full p-2.5 rounded-2xl border transition flex items-center justify-between text-left ${
-                  userCommunities.length > 1
-                    ? 'bg-zinc-50 dark:bg-zinc-800/80 border-orange-500/30 hover:border-orange-500 cursor-pointer shadow-sm'
-                    : 'bg-zinc-50 dark:bg-zinc-800/50 border-zinc-200 dark:border-zinc-800 cursor-default'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-orange-500 text-white flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden shadow-sm">
-                    {selectedCommunity.logoUrl ? (
-                      <img
-                        src={selectedCommunity.logoUrl}
-                        alt={selectedCommunity.name}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      selectedCommunity.name.charAt(0)
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <span className="font-bold text-xs block text-zinc-900 dark:text-white truncate">
-                      {selectedCommunity.name}
-                    </span>
-                    <span className="text-[10px] text-orange-600 dark:text-orange-400 font-mono">
-                      @{selectedCommunity.handle}
-                    </span>
-                  </div>
-                </div>
-
-                {userCommunities.length > 1 && (
-                  <div className="flex items-center gap-1 text-xs text-orange-600 dark:text-orange-400 font-bold bg-orange-500/10 px-2 py-1 rounded-lg">
-                    <span>Change</span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                        showCommunityPicker ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </div>
-                )}
-              </button>
-
-              {/* Google Pay / PhonePe Dropdown Account Selection Modal / Menu */}
+            <AnimatePresence>
               {showCommunityPicker && userCommunities.length > 1 && (
-                <div className="absolute top-full left-0 right-0 mt-2 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-2xl shadow-xl z-30 p-2 space-y-1 animate-in fade-in slide-in-from-top-2">
-                  <span className="text-[10px] font-bold text-zinc-400 px-2 py-1 block">
-                    Tap to change:
-                  </span>
+                <m.div
+                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                  transition={{ duration: 0.18, ease: EASE }}
+                  style={{ transformOrigin: 'top center' }}
+                  className="absolute left-0 right-0 top-full z-30 mt-2 max-h-72 overflow-y-auto rounded-card border border-divider bg-white p-2 shadow-float"
+                  role="listbox"
+                >
                   {userCommunities.map((comm) => {
                     const isSelected = comm.id === selectedCommunity.id;
                     return (
                       <button
                         key={comm.id}
                         type="button"
+                        role="option"
+                        aria-selected={isSelected}
                         onClick={() => {
                           setSelectedCommunityId(comm.id);
                           setShowCommunityPicker(false);
                         }}
-                        className={`w-full p-2 rounded-xl flex items-center justify-between text-left transition ${
-                          isSelected
-                            ? 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 font-bold'
-                            : 'hover:bg-zinc-100 dark:hover:bg-zinc-700/60 text-zinc-800 dark:text-zinc-200'
-                        }`}
+                        className={`press-soft flex min-h-[52px] w-full items-center gap-3 rounded-2xl px-2.5 text-left ${isSelected ? 'bg-surface' : ''}`}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`text-xs font-bold w-3.5 text-center shrink-0 ${
-                              isSelected ? 'text-orange-600 dark:text-orange-400' : 'opacity-0'
-                            }`}
-                          >
-                            ✓
-                          </span>
-                          <div className="w-6 h-6 rounded-lg bg-orange-500 text-white flex items-center justify-center font-bold text-[10px] shrink-0 overflow-hidden">
-                            {comm.logoUrl ? (
-                              <img src={comm.logoUrl} alt={comm.name} className="w-full h-full object-cover" />
-                            ) : (
-                              comm.name.charAt(0)
-                            )}
-                          </div>
-                          <span className="text-xs truncate">{comm.name}</span>
-                        </div>
-                        {isSelected && <span className="text-[10px] text-orange-600 dark:text-orange-400 font-bold px-1.5 py-0.5 rounded bg-orange-500/10">Active</span>}
+                        {commLogo(comm, 32)}
+                        <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{comm.name}</span>
+                        {isSelected && <Check className="h-4 w-4 shrink-0 text-accent" strokeWidth={3} />}
                       </button>
                     );
                   })}
-
                   {onCreateNewCommunity && (
                     <button
                       type="button"
@@ -443,189 +366,147 @@ export const UserQRCodeModal: React.FC<UserQRCodeModalProps> = ({
                         onClose();
                         onCreateNewCommunity();
                       }}
-                      className="w-full mt-1 pt-2 border-t border-zinc-200 dark:border-zinc-700 p-2 text-xs font-bold text-orange-600 hover:bg-orange-50 dark:hover:bg-orange-950/30 rounded-xl flex items-center gap-1.5"
+                      className="press-soft mt-1 flex min-h-[48px] w-full items-center gap-3 rounded-2xl border-t border-divider px-2.5 text-sm font-semibold text-ink"
                     >
-                      <Plus className="w-4 h-4" />
-                      <span>Create New Community</span>
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                        <Plus className="h-4 w-4" />
+                      </span>
+                      Create new community
                     </button>
                   )}
-                </div>
+                </m.div>
               )}
-            </div>
-          )}
+            </AnimatePresence>
+          </div>
+        )}
 
-          {/* QR Display Card */}
-          <div className="bg-white p-4 rounded-3xl border border-zinc-200 dark:border-zinc-800 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden">
-            {/* Top Badge for QR Type */}
-            <div className="mb-2">
-              {activeTab === 'profile' && (
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-orange-500/10 text-orange-600 border border-orange-500/20">
-                  Personal Profile QR
-                </span>
-              )}
-              {activeTab === 'community' && (
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/10 text-blue-600 border border-blue-500/20">
-                  Community Profile QR
-                </span>
-              )}
-              {activeTab === 'checkin' && (
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 flex items-center gap-1">
-                  <Flame className="w-3 h-3 fill-emerald-500" /> Daily Check-In QR
-                </span>
-              )}
-            </div>
-
-            {/* Rendered QR Image */}
-            <div className="relative p-2 bg-white rounded-2xl shadow-sm border border-zinc-100">
+        {/* QR card */}
+        <AnimatePresence mode="wait" initial={false}>
+          <m.div
+            key={`${activeTab}-${selectedCommunity?.id || ''}`}
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1, transition: { duration: 0.26, ease: EASE } }}
+            exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.12 } }}
+            className="flex flex-col items-center rounded-card border border-divider bg-white px-4 pb-5 pt-4 text-center shadow-float"
+            data-testid="qr-card"
+          >
+            <span className="mb-3 inline-flex items-center gap-1 rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold text-accent">
+              {activeTab === 'checkin' && <Flame className="h-3.5 w-3.5 fill-accent" />}
+              {activeTab === 'profile' ? 'Personal profile' : activeTab === 'community' ? 'Community profile' : 'Daily check-in'}
+            </span>
+            <div className="relative">
               {qrDataUrl ? (
-                <img
+                <m.img
+                  key={qrDataUrl}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.2 }}
                   src={qrDataUrl}
                   alt="QR Code"
-                  className="w-52 h-52 sm:w-56 sm:h-56 object-contain"
+                  className="h-56 w-56 object-contain"
                 />
               ) : (
-                <div className="w-52 h-52 sm:w-56 sm:h-56 flex items-center justify-center text-xs text-zinc-400">
-                  Generating QR...
-                </div>
+                <div className="flex h-56 w-56 items-center justify-center rounded-2xl bg-surface text-sm text-muted">Generating QR...</div>
               )}
-
-              {/* Center Logo Pill */}
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div className="w-10 h-10 rounded-xl bg-white shadow-md border border-zinc-200 flex items-center justify-center overflow-hidden">
+              {/* centre logo */}
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl bg-white p-1 shadow-[0_2px_8px_rgb(11_27_63/0.15)]">
                   {activeTab === 'profile' ? (
                     userProfile?.avatar ? (
-                      <img src={userProfile.avatar} alt="Avatar" className="w-full h-full object-cover" />
+                      <img src={userProfile.avatar} alt="Avatar" className="h-full w-full rounded-xl object-cover" />
                     ) : (
-                      <BizmunityLogo size="sm" showText={false} />
+                      <BizmunityLogo size="sm" showText={false} tone="light" />
                     )
                   ) : selectedCommunity?.logoUrl ? (
-                    <img
-                      src={selectedCommunity.logoUrl}
-                      alt={selectedCommunity.name}
-                      className="w-full h-full object-cover"
-                    />
+                    <img src={selectedCommunity.logoUrl} alt={selectedCommunity.name} className="h-full w-full rounded-xl object-cover" />
                   ) : (
-                    <BizmunityLogo size="sm" showText={false} />
+                    <BizmunityLogo size="sm" showText={false} tone="light" />
                   )}
                 </div>
               </div>
             </div>
+            <h3 className="mt-3 max-w-full truncate text-lg font-bold text-ink">{targetName}</h3>
+            <p className="max-w-full truncate text-sm font-semibold text-navy">@{targetHandle}</p>
+          </m.div>
+        </AnimatePresence>
 
-            {/* Target Details */}
-            <div className="mt-3">
-              <h3 className="font-extrabold text-sm text-zinc-900">
-                {activeTab === 'profile'
-                  ? userProfile?.name || currentUser.displayName || 'Bizmunity Member'
-                  : selectedCommunity?.name || 'Community'}
-              </h3>
-              <p className="text-xs text-orange-600 font-mono font-bold">
-                @{activeTab === 'profile' ? userProfile?.username || 'member' : selectedCommunity?.handle || 'circle'}
+        {/* What scanning does */}
+        <div className="rounded-card bg-surface p-4 text-sm">
+          {activeTab === 'profile' && (
+            <>
+              <p className="font-semibold text-ink">Scanning this opens your profile</p>
+              <p className="mt-1 text-muted">Profile and stats, follow and message, your communities and public posts.</p>
+            </>
+          )}
+          {activeTab === 'community' && (
+            <>
+              <p className="font-semibold text-ink">Scanning this opens your community</p>
+              <p className="mt-1 text-muted">Community profile, join, posts, offers, events and the rewards catalog.</p>
+            </>
+          )}
+          {activeTab === 'checkin' && (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold text-ink">
+                  <Flame className="h-4 w-4 fill-accent text-accent" /> Customer daily check-in
+                </span>
+                <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold text-ink">
+                  +{selectedCommunity?.checkInSettings?.pointsPerCheckIn || 10} pts/day
+                </span>
+              </div>
+              <p className="mt-1.5 leading-relaxed text-muted">
+                Print or display this at your counter. Customers scan to check in, build streaks and unlock your rewards. It never changes unless you regenerate it.
               </p>
-            </div>
-          </div>
-
-          {/* Description & Scanning Instructions */}
-          <div className="p-3 bg-zinc-50 dark:bg-zinc-800/60 rounded-2xl border border-zinc-200 dark:border-zinc-800 text-[11px] text-zinc-600 dark:text-zinc-300 space-y-1">
-            {activeTab === 'profile' && (
-              <>
-                <p className="font-semibold text-zinc-900 dark:text-white">
-                  Scanning this QR opens your profile:
-                </p>
-                <p className="text-zinc-500 dark:text-zinc-400">
-                  • Profile details & stats • Follow & Direct Message • Communities you've joined • Public posts
-                </p>
-              </>
-            )}
-
-            {activeTab === 'community' && (
-              <>
-                <p className="font-semibold text-zinc-900 dark:text-white">
-                  Scanning this QR opens your community:
-                </p>
-                <p className="text-zinc-500 dark:text-zinc-400">
-                  • Community profile • +Join circle • Posts, offers, events & rewards catalog
-                </p>
-              </>
-            )}
-
-            {activeTab === 'checkin' && (
-              <>
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-zinc-900 dark:text-white flex items-center gap-1">
-                    <Flame className="w-3.5 h-3.5 text-orange-500 fill-orange-500" /> Customer Daily Check-In
-                  </span>
-                  <span className="text-[10px] font-mono text-zinc-400">
-                    +{selectedCommunity?.checkInSettings?.pointsPerCheckIn || 10} pts/day
-                  </span>
-                </div>
-                <p className="text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Print or display this at your store counter. Customers scan to check in, build streaks, and unlock your milestone rewards. This QR never changes unless regenerated.
-                </p>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Action Buttons: Share, Download, Save, Scan (+ Regenerate for Check-In) */}
-        <div className="p-4 bg-white dark:bg-zinc-900 border-t border-zinc-100 dark:border-zinc-800 space-y-2">
-          <div className="grid grid-cols-4 gap-2">
-            {/* 1. Share */}
-            <button
-              onClick={handleShare}
-              className="py-2.5 px-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-2xl text-xs font-bold text-zinc-800 dark:text-zinc-200 flex flex-col items-center gap-1 transition active:scale-95"
-            >
-              {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Share2 className="w-4 h-4 text-orange-500" />}
-              <span className="text-[10px]">{copied ? 'Copied' : 'Share'}</span>
-            </button>
-
-            {/* 2. Download */}
-            <button
-              onClick={handleDownload}
-              className="py-2.5 px-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-2xl text-xs font-bold text-zinc-800 dark:text-zinc-200 flex flex-col items-center gap-1 transition active:scale-95"
-            >
-              <Download className="w-4 h-4 text-orange-500" />
-              <span className="text-[10px]">Download</span>
-            </button>
-
-            {/* 3. Save */}
-            <button
-              onClick={handleSave}
-              className="py-2.5 px-2 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded-2xl text-xs font-bold text-zinc-800 dark:text-zinc-200 flex flex-col items-center gap-1 transition active:scale-95"
-            >
-              {savedSuccess ? (
-                <Check className="w-4 h-4 text-emerald-500" />
-              ) : (
-                <Bookmark className="w-4 h-4 text-orange-500" />
-              )}
-              <span className="text-[10px]">{savedSuccess ? 'Saved' : 'Save'}</span>
-            </button>
-
-            {/* 4. Scan */}
-            <button
-              onClick={() => {
-                onClose();
-                onOpenScanner();
-              }}
-              className="py-2.5 px-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 rounded-2xl text-xs font-bold text-white flex flex-col items-center gap-1 shadow-md shadow-orange-500/25 transition active:scale-95"
-            >
-              <Scan className="w-4 h-4" />
-              <span className="text-[10px]">Scan</span>
-            </button>
-          </div>
-
-          {/* Regenerate Check-In QR (only on checkin tab for owners) */}
-          {activeTab === 'checkin' && selectedCommunity && (
-            <button
-              onClick={handleRegenerateCheckIn}
-              disabled={regenerating}
-              className="w-full py-2 px-3 border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 rounded-xl text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 flex items-center justify-center gap-1.5 transition"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-zinc-400 ${regenerating ? 'animate-spin' : ''}`} />
-              <span>Regenerate Check-In QR</span>
-            </button>
+            </>
           )}
         </div>
       </div>
-    </div>
+
+      {/* Actions */}
+      <div className="shrink-0 space-y-3 border-t border-divider px-4 pb-4 pt-4">
+        <div className="grid grid-cols-4 gap-2">
+          <button type="button" onClick={handleShare} className={actionBtn}>
+            <span className={actionIcon}>{copied ? <Check className="text-success" /> : <Share2 />}</span>
+            {copied ? 'Copied' : 'Share'}
+          </button>
+          <button type="button" onClick={handleDownload} className={actionBtn}>
+            <span className={actionIcon}>
+              <Download />
+            </span>
+            Download
+          </button>
+          <button type="button" onClick={handleSave} className={actionBtn}>
+            <span className={actionIcon}>{savedSuccess ? <Check className="text-success" /> : <Bookmark />}</span>
+            {savedSuccess ? 'Saved' : 'Save'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenScanner();
+            }}
+            className={actionBtn}
+          >
+            <span className={`${actionIcon} !bg-accent !text-white`}>
+              <ScanLine />
+            </span>
+            Scan
+          </button>
+        </div>
+        {activeTab === 'checkin' && selectedCommunity && (
+          <Button
+            full
+            variant="outline"
+            onClick={handleRegenerateCheckIn}
+            loading={regenerating}
+            disabled={regenerating}
+            icon={<RefreshCw className="h-4 w-4" />}
+          >
+            Regenerate check-in QR
+          </Button>
+        )}
+      </div>
+    </>,
+    title
   );
 };

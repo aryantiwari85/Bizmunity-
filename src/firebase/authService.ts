@@ -1,6 +1,8 @@
+import { removePushToken } from './pushService';
 import {
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithCredential,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendEmailVerification,
@@ -23,6 +25,8 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './config';
 import { UserProfile } from '../types/bizmunity';
 import { validateUsernameFormat } from '../utils/bizmunityLogic';
+import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 
 // Google Auth Provider
 const googleProvider = new GoogleAuthProvider();
@@ -123,8 +127,23 @@ export async function reserveUsernameAndCreateProfile(
  */
 export async function signInWithGoogle(): Promise<{ user: FirebaseUser; profile: UserProfile | null; isNewUser: boolean }> {
   try {
-    const cred = await signInWithPopup(auth, googleProvider);
-    const user = cred.user;
+    let user: FirebaseUser;
+    if (Capacitor.isNativePlatform()) {
+      // Android app: popups don't work inside the WebView, so use the native Google
+      // account picker and hand its ID token to the Firebase JS SDK. The signed-in
+      // user, Firestore rules and session persistence are then identical to the web.
+      const result = await FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: true });
+      const idToken = result.credential?.idToken;
+      if (!idToken) {
+        throw new Error('Google sign-in was cancelled or returned no token.');
+      }
+      const credential = GoogleAuthProvider.credential(idToken, result.credential?.accessToken);
+      const cred = await signInWithCredential(auth, credential);
+      user = cred.user;
+    } else {
+      const cred = await signInWithPopup(auth, googleProvider);
+      user = cred.user;
+    }
 
     // Check if user profile already exists
     const userDocRef = doc(db, 'users', user.uid);
@@ -222,6 +241,13 @@ export async function startPhoneAuth(phoneNumber: string, recaptchaVerifier: Rec
  * Log out
  */
 export async function logoutUser(): Promise<void> {
+  // v3: stop chat pushes for this device before the account is signed out
+  await removePushToken().catch(() => undefined);
+  if (Capacitor.isNativePlatform()) {
+    // Also clear the native Google session so the account picker shows next time
+    // (same as prompt: 'select_account' on the web). Ignore if not signed in natively.
+    await FirebaseAuthentication.signOut().catch(() => undefined);
+  }
   await signOut(auth);
 }
 

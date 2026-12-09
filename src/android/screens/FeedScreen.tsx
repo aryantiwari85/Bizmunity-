@@ -1,36 +1,30 @@
-import React, { useState, useMemo } from 'react';
-import {
-  Sparkles,
-  Bell,
-  QrCode,
-  Plus,
-  RefreshCw,
-  Layers,
-  TrendingUp,
-  Megaphone,
-  Tag,
-  Calendar,
-  Heart,
-  MessageCircle,
-  Bookmark,
-  Share2,
-  Trash2,
-  Check,
-  PlusCircle,
-  Search,
-  X,
-  ArrowLeft,
-  Users,
-  User,
-  FileText,
-  Shield,
-  ArrowRight,
-} from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, m } from 'motion/react';
+import { Bell, QrCode, Plus, Send, Heart, MessageCircle, Bookmark, Share2, Trash2, Tag, Calendar, MapPin, Copy, Check, Sparkles, Lock, Loader2, MoreVertical, Maximize2 } from 'lucide-react';
+import { PostAuthorAvatar } from '../components/CommunityAvatar';
+import { usePostLogo, primeCommunity } from '../community/communityLogo';
+import { CaptionBlock } from '../ds/Linkified';
+import { ActionSheet, type SheetAction } from '../ds/Sheets';
 import { Post, Community, NotificationItem, UserProfile } from '../../types/bizmunity';
 import { useAuth } from '../../context/AuthContext';
-import { toggleLikePost, toggleSavePost, deletePost } from '../../firebase/firestoreService';
+import { toggleLikePost, toggleSavePost } from '../../firebase/firestoreService';
+import { confirmAndDeletePost, useRemovedPostIds } from '../viewer/postActions';
+import { filterFeedPosts } from '../viewer/viewerLists';
+import { PostMedia, postImagesOf } from '../components/PostMedia';
+import { ShareToChatSheet } from '../components/ShareToChatSheet';
 import { BizmunityLogo } from '../../components/BizmunityLogo';
-import { matchesQuery } from '../../utils/bizmunityLogic';
+import { IconButton, Button } from '../ds/Button';
+import { Chip, ChipRail } from '../ds/Chip';
+import { Avatar } from '../ds/Avatar';
+import { PostSkeleton, EmptyState } from '../ds/Card';
+import { HeartIcon, RollingNumber, useOptimisticToggle } from '../ds/Like';
+import { RichText } from '../ds/RichText';
+import { toast } from '../ds/Toast';
+import { haptic } from '../ds/haptics';
+import { listItem } from '../ds/motion';
+import { timeAgo } from '../ds/Bits';
+import { PendingPostCard } from '../components/PendingPostCard';
+import { usePostUploads } from '../../uploads/postUploadQueue';
 
 interface FeedScreenProps {
   posts: Post[];
@@ -45,26 +39,37 @@ interface FeedScreenProps {
   onOpenNotifications: () => void;
   onOpenQR: () => void;
   onCommunityClick: (communityId: string) => void;
-  onPostClick?: (post: Post) => void;
+  /** v3.4.0: opens the full-screen viewer with the list the person is looking at (active filter chip) */
+  onPostClick?: (post: Post, ctx?: { list: Post[]; filter: string; rect?: DOMRect; slide?: number }) => void;
   onCreatorClick?: (userId: string) => void;
   onOpenComments: (post: Post) => void;
   onOpenAuth: () => void;
+  onOpenMessages?: () => void;
+  unreadMessages?: number;
 }
 
-const TRENDING_SEARCH_TAGS = [
-  '#AIMarketing',
-  '#BootstrappedFounders',
-  '#CoffeeLovers',
-  '#TechStartups',
-  '#CreatorEconomy',
-  '#LocalBusiness',
-  '#LoyaltyPerks',
+type Filter = 'all' | 'trending' | 'announcements' | 'offers' | 'events';
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'trending', label: 'Trending' },
+  { id: 'announcements', label: 'Announcements' },
+  { id: 'offers', label: 'Offers' },
+  { id: 'events', label: 'Events' },
 ];
+
+// stories the user has already opened (UI-only, kept on this device)
+const SEEN_KEY = 'bz_seen_stories';
+const loadSeen = (): Set<string> => {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || '[]'));
+  } catch {
+    return new Set();
+  }
+};
 
 export const FeedScreen: React.FC<FeedScreenProps> = ({
   posts,
   communities,
-  creators = [],
   notifications,
   likedPostIds,
   savedPostIds,
@@ -78,777 +83,423 @@ export const FeedScreen: React.FC<FeedScreenProps> = ({
   onCreatorClick,
   onOpenComments,
   onOpenAuth,
+  onOpenMessages = () => {},
+  unreadMessages = 0,
 }) => {
-  const { currentUser } = useAuth();
-  const [filter, setFilter] = useState<'all' | 'trending' | 'announcements' | 'offers' | 'events'>('all');
+  // v3.5.0 Fix 1: the communities list already holds every logo; seed the shared logo cache with it
+  useEffect(() => {
+    communities.forEach((c) => primeCommunity(c));
+  }, [communities]);
+  const { currentUser, userProfile } = useAuth();
+  // v3.3.0: my own posts that are still uploading (author view only; nobody else can see them)
+  const uploads = usePostUploads().filter((j) => j.uid === currentUser?.uid);
+  const [sharePost, setSharePost] = useState<Post | null>(null);
+  const [filter, setFilter] = useState<Filter>('all');
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
-
-  // Search State in Feed
-  const [isSearching, setIsSearching] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchFilter, setSearchFilter] = useState<'all' | 'communities' | 'posts' | 'creators'>('all');
+  const [seen, setSeen] = useState<Set<string>>(loadSeen);
+  const firstLoad = useRef(true);
+  useEffect(() => {
+    if (!loading) {
+      const t = window.setTimeout(() => (firstLoad.current = false), 1200);
+      return () => window.clearTimeout(t);
+    }
+  }, [loading]);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   const handlePullRefresh = () => {
     setIsRefreshing(true);
     onRefresh();
-    setTimeout(() => setIsRefreshing(false), 600);
+    setTimeout(() => setIsRefreshing(false), 700);
   };
 
+  const uploadIds = uploads.map((j) => j.postId).join(',');
+  const removedIds = useRemovedPostIds();
   const filteredPosts = useMemo(() => {
-    if (filter === 'announcements') return posts.filter((p) => p.type === 'announcement');
-    if (filter === 'offers') return posts.filter((p) => p.type === 'offer');
-    if (filter === 'events') return posts.filter((p) => p.type === 'event');
-    if (filter === 'trending') {
-      return [...posts].sort(
-        (a, b) => (b.likesCount || 0) + (b.commentsCount || 0) - ((a.likesCount || 0) + (a.commentsCount || 0))
-      );
+    // a post that just finished uploading shows as its "Posted" card for a moment, not twice;
+    // a post deleted here (feed or viewer) leaves at once with an exit animation
+    const hidden = new Set(uploadIds ? uploadIds.split(',') : []);
+    removedIds.forEach((id) => hidden.add(id));
+    return filterFeedPosts(posts, filter, hidden);
+  }, [posts, filter, uploadIds, removedIds]);
+
+  const openStory = (c: Community) => {
+    const next = new Set(seen);
+    next.add(c.id);
+    setSeen(next);
+    try {
+      localStorage.setItem(SEEN_KEY, JSON.stringify([...next].slice(-200)));
+    } catch {
+      /* ignore */
     }
-    return posts;
-  }, [posts, filter]);
-
-  // Search results
-  const searchCommunities = useMemo(() => {
-    if (!searchQuery.trim()) return communities.slice(0, 5);
-    return communities.filter((c) =>
-      matchesQuery(searchQuery, c.name, c.handle, c.description, c.category, c.location)
-    );
-  }, [communities, searchQuery]);
-
-  const searchPosts = useMemo(() => {
-    if (!searchQuery.trim()) return posts.slice(0, 10);
-    return posts.filter((p) =>
-      matchesQuery(searchQuery, p.content, p.authorName, p.authorUsername, p.communityName, p.type)
-    );
-  }, [posts, searchQuery]);
-
-  const searchCreators = useMemo(() => {
-    if (!searchQuery.trim()) return creators.slice(0, 6);
-    return creators.filter((c) =>
-      matchesQuery(searchQuery, c.name, c.username, c.bio, c.badge, c.location)
-    );
-  }, [creators, searchQuery]);
-
-  const handleCopyCode = (id: string, code: string) => {
-    navigator.clipboard.writeText(code);
-    setCopiedCodeId(id);
-    setTimeout(() => setCopiedCodeId(null), 2000);
+    onCommunityClick(c.id);
   };
 
-  // =========================================================================
-  // ACTIVE SEARCH MODE (Dedicated search view from top bar)
-  // =========================================================================
-  if (isSearching) {
-    return (
-      <div className="flex-1 flex flex-col bg-zinc-50 dark:bg-zinc-950 overflow-hidden select-none">
-        {/* Top Search Input Bar */}
-        <div className="p-3 bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800 space-y-2.5 z-20">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => {
-                setIsSearching(false);
-                setSearchQuery('');
-              }}
-              className="p-2 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-full transition active:scale-95"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
+  // ---- pull to refresh (transform only) ----
+  const scroller = useRef<HTMLDivElement>(null);
+  const pull = useRef<{ y0: number; active: boolean }>({ y0: 0, active: false });
+  const [pullY, setPullY] = useState(0);
+  const onTouchStart = (e: React.TouchEvent) => {
+    if ((scroller.current?.scrollTop || 0) <= 0) pull.current = { y0: e.touches[0].clientY, active: true };
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    if (!pull.current.active) return;
+    const dy = e.touches[0].clientY - pull.current.y0;
+    if (dy <= 0 || (scroller.current?.scrollTop || 0) > 0) {
+      if (pullY) setPullY(0);
+      return;
+    }
+    setPullY(Math.min(110, dy * 0.5));
+  };
+  const onTouchEnd = () => {
+    if (pull.current.active && pullY > 64) {
+      haptic();
+      handlePullRefresh();
+    }
+    pull.current.active = false;
+    setPullY(0);
+  };
 
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-2.5 w-4 h-4 text-zinc-400" />
-              <input
-                type="text"
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search communities, posts, creators..."
-                className="w-full pl-9 pr-8 py-2 text-xs rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500 font-medium"
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-2.5 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Filter Pills with Counts */}
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none text-xs font-semibold pl-1">
-            <button
-              onClick={() => setSearchFilter('all')}
-              className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-                searchFilter === 'all'
-                  ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 shadow-sm'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              All
-            </button>
-            <button
-              onClick={() => setSearchFilter('communities')}
-              className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-                searchFilter === 'communities'
-                  ? 'bg-orange-600 text-white shadow-sm'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              Communities ({searchCommunities.length})
-            </button>
-            <button
-              onClick={() => setSearchFilter('posts')}
-              className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-                searchFilter === 'posts'
-                  ? 'bg-orange-600 text-white shadow-sm'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              Posts ({searchPosts.length})
-            </button>
-            <button
-              onClick={() => setSearchFilter('creators')}
-              className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-                searchFilter === 'creators'
-                  ? 'bg-orange-600 text-white shadow-sm'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              Creators ({searchCreators.length})
-            </button>
-          </div>
-        </div>
-
-        {/* Search Results Content */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-5 pb-20">
-          {/* Trending Topics (when search is empty) */}
-          {!searchQuery && (
-            <div className="space-y-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-orange-500" />
-                Popular Searches
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {TRENDING_SEARCH_TAGS.map((tag) => (
-                  <button
-                    key={tag}
-                    onClick={() => setSearchQuery(tag.replace('#', ''))}
-                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs text-orange-600 dark:text-orange-400 font-medium hover:border-orange-500 transition active:scale-95"
-                  >
-                    {tag}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Communities Results */}
-          {(searchFilter === 'all' || searchFilter === 'communities') && (
-            <div className="space-y-2.5">
-              <h3 className="font-bold text-xs text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-orange-500" />
-                Communities ({searchCommunities.length})
-              </h3>
-
-              {searchCommunities.length === 0 ? (
-                <p className="text-xs text-zinc-400 py-2">No matching communities found.</p>
-              ) : (
-                <div className="space-y-2">
-                  {searchCommunities.map((c) => (
-                    <div
-                      key={c.id}
-                      onClick={() => onCommunityClick(c.id)}
-                      className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between cursor-pointer hover:border-orange-500 transition shadow-sm active:scale-[0.99]"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-11 h-11 rounded-xl bg-orange-500 text-white flex items-center justify-center font-bold text-sm shrink-0 overflow-hidden shadow-sm">
-                          {c.logoUrl ? (
-                            <img src={c.logoUrl} alt={c.name} className="w-full h-full object-cover" />
-                          ) : (
-                            c.name.charAt(0)
-                          )}
-                        </div>
-                        <div>
-                          <h4 className="font-bold text-xs text-zinc-900 dark:text-white flex items-center gap-1">
-                            {c.name}
-                            {c.verified && <Shield className="w-3 h-3 text-orange-500 fill-orange-500/20" />}
-                          </h4>
-                          <p className="text-[10px] text-zinc-400 font-mono">
-                            @{c.handle} · <span className="text-orange-600 dark:text-orange-400 font-semibold">{c.category}</span>
-                          </p>
-                          <span className="text-[10px] text-zinc-500">
-                            {c.memberCount || 1} members · {c.followerCount || 0} followers
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400">
-                          Visit
-                        </span>
-                        <ArrowRight className="w-4 h-4 text-zinc-400" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Creators & Founders Results */}
-          {(searchFilter === 'all' || searchFilter === 'creators') && (
-            <div className="space-y-2.5 pt-1">
-              <h3 className="font-bold text-xs text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-                <User className="w-3.5 h-3.5 text-orange-500" />
-                Creators & Founders ({searchCreators.length})
-              </h3>
-
-              {searchCreators.length === 0 ? (
-                <p className="text-xs text-zinc-400 py-2">No matching creators found.</p>
-              ) : (
-                <div className="space-y-2">
-                  {searchCreators.map((creator) => {
-                    const uid = creator.uid || creator.id;
-                    return (
-                      <div
-                        key={uid}
-                        onClick={() => onCreatorClick?.(uid)}
-                        className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between cursor-pointer hover:border-orange-500 transition shadow-sm active:scale-[0.99]"
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className="w-11 h-11 rounded-full bg-gradient-to-tr from-amber-500 to-orange-600 text-white flex items-center justify-center font-bold text-sm shrink-0 overflow-hidden shadow-sm">
-                            {creator.avatar ? (
-                              <img src={creator.avatar} alt={creator.name} className="w-full h-full object-cover" />
-                            ) : (
-                              creator.name?.charAt(0) || 'U'
-                            )}
-                          </div>
-                          <div>
-                            <div className="flex items-center gap-1.5">
-                              <h4 className="font-bold text-xs text-zinc-900 dark:text-white">
-                                {creator.name}
-                              </h4>
-                              {creator.badge && (
-                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400">
-                                  {creator.badge}
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[10px] text-zinc-400 font-mono">
-                              @{creator.username || 'creator'}
-                            </p>
-                            {creator.bio && (
-                              <p className="text-[10px] text-zinc-500 line-clamp-1 max-w-[200px]">
-                                {creator.bio}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onCreatorClick?.(uid);
-                          }}
-                          className="px-2.5 py-1 text-[10px] font-bold rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-orange-500 hover:text-white transition"
-                        >
-                          Profile
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Posts Results */}
-          {(searchFilter === 'all' || searchFilter === 'posts') && (
-            <div className="space-y-2.5 pt-1">
-              <h3 className="font-bold text-xs text-zinc-700 dark:text-zinc-300 flex items-center gap-1.5">
-                <FileText className="w-3.5 h-3.5 text-orange-500" />
-                Posts & Offers ({searchPosts.length})
-              </h3>
-
-              {searchPosts.length === 0 ? (
-                <p className="text-xs text-zinc-400 py-2">No matching posts found.</p>
-              ) : (
-                <div className="space-y-2">
-                  {searchPosts.map((post) => (
-                    <div
-                      key={post.id}
-                      onClick={() => onOpenComments(post)}
-                      className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl cursor-pointer hover:border-orange-500 transition shadow-sm space-y-2 active:scale-[0.99]"
-                    >
-                      <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2">
-                          <div className="w-7 h-7 rounded-full bg-orange-100 dark:bg-orange-950/60 text-orange-600 flex items-center justify-center font-bold text-[10px] overflow-hidden">
-                            {post.authorAvatar ? (
-                              <img src={post.authorAvatar} alt={post.authorName} className="w-full h-full object-cover" />
-                            ) : (
-                              post.authorName.charAt(0)
-                            )}
-                          </div>
-                          <div>
-                            <span className="font-bold text-xs text-zinc-900 dark:text-white block leading-tight">
-                              {post.authorName}
-                            </span>
-                            <span className="text-[10px] text-zinc-400 font-mono">
-                              in {post.communityName}
-                            </span>
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-950/70 text-orange-600 dark:text-orange-400 uppercase tracking-wider">
-                          {post.type}
-                        </span>
-                      </div>
-
-                      <p className="text-xs text-zinc-700 dark:text-zinc-300 line-clamp-2 leading-relaxed">
-                        {post.content}
-                      </p>
-
-                      <div className="flex items-center gap-3 text-[10px] text-zinc-400 pt-1 border-t border-zinc-100 dark:border-zinc-800">
-                        <span className="flex items-center gap-1">
-                          <Heart className="w-3 h-3 text-rose-500 fill-rose-500" /> {post.likesCount || 0}
-                        </span>
-                        <span className="flex items-center gap-1">
-                          <MessageCircle className="w-3 h-3 text-zinc-400" /> {post.commentsCount || 0}
-                        </span>
-                        <span className="ml-auto text-[9px] text-zinc-400">
-                          {new Date(post.createdAt || post.timestamp || Date.now()).toLocaleDateString()}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // =========================================================================
-  // NORMAL FEED SCREEN (With search bar at top of the app)
-  // =========================================================================
   return (
-    <div className="flex-1 flex flex-col bg-zinc-50 dark:bg-zinc-950 overflow-hidden relative">
-      {/* Android Top App Bar */}
-      <div className="h-13 px-4 bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between z-30 shrink-0">
-        <div className="flex items-center">
-          <BizmunityLogo variant="horizontal" size="sm" />
+    <div className="relative flex flex-1 flex-col overflow-hidden bg-white" data-testid="feed-screen">
+      {/* top app bar: logo left, circular icon buttons right (no search here, it lives in Explore) */}
+      <header className="z-30 flex h-16 shrink-0 items-center justify-between bg-white px-4">
+        <BizmunityLogo variant="horizontal" size="sm" tone="light" />
+        <div className="flex items-center gap-2">
+          <IconButton label="Messages" badge={unreadMessages} onClick={currentUser ? onOpenMessages : onOpenAuth} data-testid="header-dm">
+            <Send className="h-5 w-5" />
+          </IconButton>
+          <IconButton label="My QR code" onClick={onOpenQR}>
+            <QrCode className="h-5 w-5" />
+          </IconButton>
+          <IconButton label="Notifications" badge={unreadCount} onClick={onOpenNotifications}>
+            <Bell className="h-5 w-5" />
+          </IconButton>
         </div>
+      </header>
 
-        <div className="flex items-center gap-1">
-          {/* Quick Search Button */}
-          <button
-            onClick={() => setIsSearching(true)}
-            className="p-2 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-full transition active:scale-95"
-            title="Search"
-          >
-            <Search className="w-5 h-5" />
-          </button>
-
-          {/* Permanent Personal QR Code icon */}
-          <button
-            onClick={onOpenQR}
-            className="p-2 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-full transition active:scale-95"
-            title="My QR Code"
-          >
-            <QrCode className="w-5 h-5" />
-          </button>
-
-          {/* Notifications button with unread badge */}
-          <button
-            onClick={onOpenNotifications}
-            className="relative p-2 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-full transition active:scale-95"
-            title="Notifications"
-          >
-            <Bell className="w-5 h-5" />
-            {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-rose-500 text-white rounded-full text-[9px] font-bold flex items-center justify-center">
-                {unreadCount > 9 ? '9+' : unreadCount}
-              </span>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Tap-Friendly Top Search Bar at top of Feed */}
-      <div className="px-4 py-2.5 bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800/80 shrink-0">
-        <div
-          onClick={() => setIsSearching(true)}
-          className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-zinc-100/80 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 cursor-pointer transition shadow-inner active:scale-[0.99]"
+      {/* pull-to-refresh spinner */}
+      <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center">
+        <m.div
+          className="mt-2 flex h-9 w-9 items-center justify-center rounded-full bg-white text-accent shadow-float"
+          animate={{ y: isRefreshing ? 8 : pullY - 44, opacity: isRefreshing || pullY > 8 ? 1 : 0, rotate: isRefreshing ? 0 : pullY * 3 }}
+          transition={{ type: 'spring', stiffness: 500, damping: 34 }}
         >
-          <Search className="w-4 h-4 text-orange-500 shrink-0" />
-          <span className="text-xs font-medium">Search communities, posts, creators...</span>
-        </div>
+          <Loader2 className={`h-5 w-5 ${isRefreshing ? 'animate-spin' : ''}`} />
+        </m.div>
       </div>
 
-      {/* Main Scrollable Content */}
-      <div className="flex-1 overflow-y-auto overscroll-contain pb-20">
-        {/* Stories / Circles Bar (Android horizontal carousel) */}
-        <div className="bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800/80 py-3 px-4 overflow-x-auto scrollbar-none flex items-center gap-3.5">
-          {/* User's add circle avatar */}
-          <div
-            onClick={currentUser ? onOpenCreatePost : onOpenAuth}
-            className="flex flex-col items-center gap-1 shrink-0 cursor-pointer"
-          >
-            <div className="relative w-14 h-14 rounded-full border-2 border-dashed border-orange-500 flex items-center justify-center bg-orange-50 dark:bg-orange-950/30 text-orange-600 dark:text-orange-400">
-              <Plus className="w-6 h-6" />
-            </div>
-            <span className="text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">New Post</span>
-          </div>
-
-          {/* Communities circles */}
-          {communities.map((c) => (
-            <div
-              key={c.id}
-              onClick={() => onCommunityClick(c.id)}
-              className="flex flex-col items-center gap-1 shrink-0 cursor-pointer"
-            >
-              <div className="p-0.5 rounded-full bg-gradient-to-tr from-amber-500 to-rose-500">
-                <div className="w-13 h-13 rounded-full overflow-hidden bg-white dark:bg-zinc-900 border-2 border-white dark:border-zinc-950 flex items-center justify-center text-xs font-bold text-orange-600">
-                  {c.logoUrl ? (
-                    <img src={c.logoUrl} alt={c.name} className="w-full h-full object-cover" />
-                  ) : (
-                    c.name.charAt(0)
-                  )}
-                </div>
-              </div>
-              <span className="text-[10px] font-medium text-zinc-700 dark:text-zinc-300 max-w-[60px] truncate">
-                {c.name}
-              </span>
-            </div>
-          ))}
-        </div>
-
-        {/* Filter Chips Bar */}
-        <div className="px-4 py-2.5 bg-white/70 dark:bg-zinc-950/70 backdrop-blur sticky top-0 z-20 border-b border-zinc-100 dark:border-zinc-900 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5">
-            <button
-              onClick={() => setFilter('all')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition ${
-                filter === 'all'
-                  ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-900'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-              }`}
-            >
-              All
-            </button>
-            <button
-              onClick={() => setFilter('trending')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition flex items-center gap-1 ${
-                filter === 'trending'
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-              }`}
-            >
-              <TrendingUp className="w-3.5 h-3.5" />
-              <span>Trending</span>
-            </button>
-            <button
-              onClick={() => setFilter('announcements')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition flex items-center gap-1 ${
-                filter === 'announcements'
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-              }`}
-            >
-              <Megaphone className="w-3.5 h-3.5" />
-              <span>Announcements</span>
-            </button>
-            <button
-              onClick={() => setFilter('offers')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition flex items-center gap-1 ${
-                filter === 'offers'
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-              }`}
-            >
-              <Tag className="w-3.5 h-3.5" />
-              <span>Deals</span>
-            </button>
-            <button
-              onClick={() => setFilter('events')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition flex items-center gap-1 ${
-                filter === 'events'
-                  ? 'bg-orange-600 text-white'
-                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5" />
-              <span>Events</span>
-            </button>
-          </div>
-
-          <button
-            onClick={handlePullRefresh}
-            className={`p-1.5 text-zinc-400 hover:text-orange-500 rounded-full transition shrink-0 ${
-              isRefreshing ? 'animate-spin text-orange-500' : ''
-            }`}
-            title="Refresh feed"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Posts Stream */}
-        <div className="p-4 space-y-4">
-          {loading ? (
-            <div className="space-y-4">
-              {[1, 2, 3].map((n) => (
-                <div
-                  key={n}
-                  className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 rounded-2xl p-4 space-y-3 animate-pulse"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-full bg-zinc-200 dark:bg-zinc-800" />
-                    <div className="space-y-1.5 flex-1">
-                      <div className="h-3 bg-zinc-200 dark:bg-zinc-800 rounded w-1/3" />
-                      <div className="h-2.5 bg-zinc-200 dark:bg-zinc-800 rounded w-1/4" />
-                    </div>
-                  </div>
-                  <div className="h-16 bg-zinc-200 dark:bg-zinc-800 rounded-xl" />
-                </div>
-              ))}
-            </div>
-          ) : filteredPosts.length === 0 ? (
-            <div className="text-center py-12 px-4 space-y-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl">
-              <Sparkles className="w-10 h-10 text-orange-500 mx-auto opacity-70" />
-              <h3 className="font-bold text-sm text-zinc-900 dark:text-white">Feed is quiet</h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-xs mx-auto">
-                Be the first to share an announcement, exclusive offer, or event in your circle.
-              </p>
-              <button
-                onClick={currentUser ? onOpenCreatePost : onOpenAuth}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-orange-600 text-white rounded-xl text-xs font-bold shadow-md shadow-orange-500/20 active:scale-95 transition"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Create First Post</span>
-              </button>
-            </div>
-          ) : (
-            filteredPosts.map((post) => {
-              const isLiked = likedPostIds.has(post.id);
-              const isSaved = savedPostIds.has(post.id);
-              const isAuthor = currentUser?.uid === post.authorId;
-
-              return (
-                <div
-                  key={post.id}
-                  className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 rounded-2xl p-4 shadow-sm space-y-3 hover:border-zinc-300 dark:hover:border-zinc-700 transition"
-                >
-                  {/* Post Header */}
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        onClick={() => onCreatorClick?.(post.authorId)}
-                        className="w-10 h-10 rounded-full bg-gradient-to-tr from-amber-500 to-rose-500 text-white flex items-center justify-center font-bold text-sm overflow-hidden shrink-0 cursor-pointer"
-                      >
-                        {post.authorAvatar ? (
-                          <img
-                            src={post.authorAvatar}
-                            alt={post.authorName}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          post.authorName.charAt(0)
-                        )}
-                      </div>
-
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            onClick={() => onCreatorClick?.(post.authorId)}
-                            className="font-bold text-xs text-zinc-900 dark:text-white hover:underline cursor-pointer"
-                          >
-                            {post.authorName}
-                          </span>
-                          {post.authorRole && (
-                            <span className="text-[10px] px-1.5 py-0.2 rounded font-semibold bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">
-                              {post.authorRole}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1 text-[10px] text-zinc-400">
-                          <span
-                            onClick={() => post.communityId && onCommunityClick(post.communityId)}
-                            className="text-orange-600 dark:text-orange-400 font-semibold hover:underline cursor-pointer"
-                          >
-                            {post.communityName}
-                          </span>
-                          <span>·</span>
-                          <span>{new Date(post.createdAt || post.timestamp || Date.now()).toLocaleDateString()}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Post Type Badge / Owner Actions */}
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 uppercase tracking-wider">
-                        {post.type}
-                      </span>
-
-                      {isAuthor && (
-                        <button
-                          onClick={async () => {
-                            if (confirm('Delete this post?')) {
-                              await deletePost(post.id, post.communityId);
-                            }
-                          }}
-                          className="p-1 text-zinc-400 hover:text-red-500 rounded transition"
-                          title="Delete Post"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Post Content */}
-                  <p className="text-xs text-zinc-800 dark:text-zinc-200 whitespace-pre-line leading-relaxed">
-                    {post.content}
-                  </p>
-
-                  {/* Special Offer Card inside Post */}
-                  {post.offerDetails && (
-                    <div className="p-3 bg-gradient-to-r from-amber-500/10 to-orange-500/10 border border-orange-500/30 rounded-xl space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-extrabold text-xs text-orange-600 dark:text-orange-400 flex items-center gap-1">
-                          <Tag className="w-3.5 h-3.5" /> Special Offer
-                        </span>
-                        {post.offerDetails.discount && (
-                          <span className="px-2 py-0.5 bg-orange-600 text-white rounded-md text-[10px] font-bold">
-                            {post.offerDetails.discount}
-                          </span>
-                        )}
-                      </div>
-
-                      {post.offerDetails.code && (
-                        <div className="flex items-center justify-between bg-white dark:bg-zinc-900 p-2 rounded-lg border border-orange-200 dark:border-orange-900/50">
-                          <code className="text-xs font-mono font-bold text-zinc-900 dark:text-white">
-                            {post.offerDetails.code}
-                          </code>
-                          <button
-                            onClick={() => handleCopyCode(post.id, post.offerDetails!.code!)}
-                            className="text-[10px] font-bold text-orange-600 flex items-center gap-1 hover:underline"
-                          >
-                            {copiedCodeId === post.id ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-500" />
-                                <span>Copied!</span>
-                              </>
-                            ) : (
-                              'Copy Code'
-                            )}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Special Event Card inside Post */}
-                  {post.eventDetails && (
-                    <div className="p-3 bg-blue-500/10 border border-blue-500/30 rounded-xl space-y-1.5 text-xs">
-                      <div className="flex items-center gap-1.5 font-bold text-blue-600 dark:text-blue-400">
-                        <Calendar className="w-4 h-4" />
-                        <span>{post.eventDetails.title || 'Community Event'}</span>
-                      </div>
-                      <p className="text-[11px] text-zinc-600 dark:text-zinc-300">
-                        📅 {post.eventDetails.date} {post.eventDetails.time && `· ⏰ ${post.eventDetails.time}`}
-                      </p>
-                      {post.eventDetails.location && (
-                        <p className="text-[11px] text-zinc-500">
-                          📍 {post.eventDetails.location}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Media Carousel (if any images) */}
-                  {post.mediaUrls && post.mediaUrls.length > 0 && (
-                    <div className="rounded-xl overflow-hidden border border-zinc-100 dark:border-zinc-800 max-h-72 bg-zinc-950 flex items-center justify-center">
-                      <img
-                        src={post.mediaUrls[0]}
-                        alt="Media"
-                        className="w-full h-full object-cover max-h-72"
-                      />
-                    </div>
-                  )}
-
-                  {/* Post Actions: Like, Comment, Save, Share */}
-                  <div className="flex items-center justify-between pt-1 border-t border-zinc-100 dark:border-zinc-800/80 text-xs text-zinc-500 dark:text-zinc-400">
-                    <div className="flex items-center gap-4">
-                      {/* Like */}
-                      <button
-                        onClick={async () => {
-                          if (!currentUser) return onOpenAuth();
-                          await toggleLikePost(post, isLiked);
-                        }}
-                        className={`flex items-center gap-1 font-semibold transition ${
-                          isLiked
-                            ? 'text-rose-500'
-                            : 'hover:text-zinc-900 dark:hover:text-white'
-                        }`}
-                      >
-                        <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
-                        <span>{post.likesCount || 0}</span>
-                      </button>
-
-                      {/* Comment */}
-                      <button
-                        onClick={() => onOpenComments(post)}
-                        className="flex items-center gap-1 font-semibold hover:text-zinc-900 dark:hover:text-white transition"
-                      >
-                        <MessageCircle className="w-4 h-4" />
-                        <span>{post.commentsCount || 0}</span>
-                      </button>
-
-                      {/* Save */}
-                      <button
-                        onClick={async () => {
-                          if (!currentUser) return onOpenAuth();
-                          await toggleSavePost(post.id, isSaved);
-                        }}
-                        className={`flex items-center gap-1 font-semibold transition ${
-                          isSaved ? 'text-amber-500' : 'hover:text-zinc-900 dark:hover:text-white'
-                        }`}
-                      >
-                        <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
-                      </button>
-                    </div>
-
-                    {/* Share */}
-                    <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(window.location.href);
-                        alert('Link copied to clipboard!');
-                      }}
-                      className="p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-                    >
-                      <Share2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-
-      {/* Android Floating Action Button (FAB) */}
-      <button
-        onClick={currentUser ? onOpenCreatePost : onOpenAuth}
-        className="absolute bottom-4 right-4 w-13 h-13 rounded-2xl bg-gradient-to-tr from-amber-500 via-orange-500 to-rose-600 text-white flex items-center justify-center shadow-xl shadow-orange-500/35 hover:scale-105 active:scale-95 transition-transform z-30"
-        aria-label="Create Post"
+      <div
+        ref={scroller}
+        className="flex-1 overflow-y-auto overscroll-contain pb-nav"
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
       >
-        <Plus className="w-6 h-6 stroke-[2.5]" />
-      </button>
+        <m.div animate={{ y: isRefreshing ? 36 : pullY }} transition={{ type: 'spring', stiffness: 500, damping: 40 }}>
+          {/* stories: + New Post, then community tiles (orange ring = not opened yet) */}
+          <div className="no-scrollbar flex gap-3 overflow-x-auto px-4 pb-4 pt-1" aria-label="Stories">
+            <button type="button" onClick={currentUser ? onOpenCreatePost : onOpenAuth} className="flex w-[72px] shrink-0 flex-col items-center gap-1.5" data-testid="story-new-post">
+              <span className="flex h-[72px] w-[72px] items-center justify-center rounded-tile border-[1.5px] border-dashed border-accent/60 bg-accent-soft text-accent">
+                <Plus className="h-7 w-7" strokeWidth={2.2} />
+              </span>
+              <span className="w-full truncate text-center text-xs font-medium text-ink">New Post</span>
+            </button>
+            {communities.map((c, i) => {
+              const unseen = !seen.has(c.id);
+              return (
+                <button key={c.id} type="button" onClick={() => openStory(c)} className="flex w-[72px] shrink-0 flex-col items-center gap-1.5">
+                  <span className="relative h-[72px] w-[72px]">
+                    <span className={`absolute inset-0 rounded-[20px] ${unseen ? 'bg-accent story-ring-in' : 'bg-divider'}`} style={unseen ? { animationDelay: `${i * 60}ms` } : undefined} />
+                    <span className="absolute inset-[2.5px] overflow-hidden rounded-[17.5px] border-2 border-white bg-surface">
+                      {c.logoUrl || c.coverUrl ? (
+                        <img src={c.logoUrl || c.coverUrl} alt="" decoding="async" className="h-full w-full object-cover" />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center bg-navy text-lg font-bold text-white">{c.name.charAt(0)}</span>
+                      )}
+                    </span>
+                    {c.type === 'private' && (
+                      <span className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-navy text-white ring-2 ring-white">
+                        <Lock className="h-2.5 w-2.5" />
+                      </span>
+                    )}
+                  </span>
+                  <span className="w-full truncate text-center text-xs font-medium text-ink">{c.name}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* filter chips */}
+          <ChipRail className="pb-3">
+            {FILTERS.map((fl) => (
+              <Chip key={fl.id} active={filter === fl.id} onClick={() => setFilter(fl.id)}>
+                {fl.label}
+              </Chip>
+            ))}
+          </ChipRail>
+
+          {/* posts */}
+          <div className="space-y-5 px-4 pt-1">
+            <AnimatePresence initial={false}>
+              {uploads.map((job) => (
+                <PendingPostCard key={job.postId} job={job} authorAvatar={userProfile?.avatar} authorName={userProfile?.name} />
+              ))}
+            </AnimatePresence>
+            {loading ? (
+              <>
+                <PostSkeleton />
+                <PostSkeleton />
+              </>
+            ) : filteredPosts.length === 0 && uploads.length === 0 ? (
+              <EmptyState
+                icon={<Sparkles />}
+                title={filter === 'all' ? 'Your feed is quiet' : 'Nothing here yet'}
+                text="Be the first to share an announcement, offer or event with your community."
+                action={
+                  <Button variant="primary" arrow onClick={currentUser ? onOpenCreatePost : onOpenAuth}>
+                    Create a post
+                  </Button>
+                }
+              />
+            ) : (
+              <AnimatePresence initial={false}>
+              {filteredPosts.map((post, i) => (
+                <m.div
+                  key={post.id}
+                  data-testid="post-card-wrap"
+                  className="overflow-hidden"
+                  exit={{ opacity: 0, scale: 0.9, height: 0, marginBottom: 0, transition: { duration: 0.32, ease: [0.4, 0, 0.2, 1] } }}
+                  style={{ transformOrigin: '50% 30%' }}
+                >
+                <FeedPostCard
+                  post={post}
+                  index={i}
+                  animateIn={firstLoad.current}
+                  liked={likedPostIds.has(post.id)}
+                  saved={savedPostIds.has(post.id)}
+                  isAuthor={currentUser?.uid === post.authorId}
+                  signedIn={!!currentUser}
+                  onOpen={(rect, slide) => onPostClick?.(post, { list: filteredPosts, filter, rect, slide })}
+                  onComments={() => onOpenComments(post)}
+                  onAuth={onOpenAuth}
+                  onCreator={() => onCreatorClick?.(post.authorId)}
+                  onCommunity={() => post.communityId && onCommunityClick(post.communityId)}
+                  onShare={() => setSharePost(post)}
+                />
+                </m.div>
+              ))}
+              </AnimatePresence>
+            )}
+          </div>
+        </m.div>
+      </div>
+
+      <ShareToChatSheet payload={sharePost ? { kind: 'post', post: sharePost } : null} onClose={() => setSharePost(null)} />
     </div>
   );
 };
+
+/** v3.2 post card: big rounded photo with the business chip, a frosted counts pill and a "1/4" badge; caption panel below. */
+const FeedPostCard: React.FC<{
+  post: Post;
+  index: number;
+  animateIn: boolean;
+  liked: boolean;
+  saved: boolean;
+  isAuthor: boolean;
+  signedIn: boolean;
+  onOpen: (rect?: DOMRect, slide?: number) => void;
+  onComments: () => void;
+  onAuth: () => void;
+  onCreator: () => void;
+  onCommunity: () => void;
+  onShare: () => void;
+}> = React.memo(({ post, index, animateIn, liked, saved, isAuthor, signedIn, onOpen, onComments, onAuth, onCreator, onCommunity, onShare }) => {
+  // v3.4.0: shared keys keep this card and the full-screen viewer in sync
+  const like = useOptimisticToggle(liked, post.likesCount, (on) => toggleLikePost(post, on), () => toast('Could not update like. Try again.', 'error'), `like:${post.id}`);
+  const save = useOptimisticToggle(saved, post.savesCount, (on) => toggleSavePost(post.id, on), () => toast('Could not save. Try again.', 'error'), `save:${post.id}`);
+  const [copied, setCopied] = useState(false);
+  const hasImages = postImagesOf(post).length > 0;
+  const cardRef = useRef<HTMLElement>(null);
+  const open = () => onOpen(cardRef.current?.getBoundingClientRect());
+  const guard = (fn: () => void) => () => (signedIn ? fn() : onAuth());
+  const title = post.communityName || post.authorName;
+
+  const { brief } = usePostLogo(post);
+  const isOwnerPost = !!brief?.ownerId && brief.ownerId === post.authorId;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [slide, setSlide] = useState(0);
+  const typeLabel = post.type !== 'text' && post.type !== 'image' ? (post.type === 'announcement' ? 'Announcement' : post.type === 'offer' ? 'Offer' : post.type === 'event' ? 'Event' : post.type) : '';
+  const menuActions: SheetAction[] = [
+    { key: 'open', label: 'Open post', icon: <Maximize2 />, onSelect: () => onOpen(cardRef.current?.getBoundingClientRect(), slide) },
+    { key: 'share', label: 'Send in a message', icon: <Send />, onSelect: () => (signedIn ? onShare() : onAuth()) },
+    ...(post.content
+      ? [{ key: 'copy', label: 'Copy text', icon: <Copy />, onSelect: () => { navigator.clipboard?.writeText(post.content).catch(() => undefined); toast('Text copied', 'success'); } }]
+      : []),
+    { key: 'save', label: save.on ? 'Remove from saved' : 'Save post', icon: <Bookmark />, onSelect: guard(save.toggle) },
+    ...(isAuthor ? [{ key: 'delete', label: 'Delete post', icon: <Trash2 />, danger: true, onSelect: () => void confirmAndDeletePost(post) }] : []),
+  ];
+
+  const Wrapper: any = animateIn ? m.article : 'article';
+  const wrapperProps = animateIn ? { variants: listItem, initial: 'hidden', animate: 'show', custom: index } : {};
+
+  return (
+    <Wrapper ref={cardRef} {...wrapperProps} className="overflow-hidden rounded-card bg-surface" data-testid="post-card" data-post-id={post.id}>
+      {/* 1. header: community logo · name · OWNER · @username · time · ⋯ */}
+      <div className="flex items-center gap-2.5 px-4 pt-3.5" data-testid="post-header">
+        <button type="button" onClick={(e) => { e.stopPropagation(); post.communityId ? onCommunity() : onCreator(); }} aria-label={`Open ${title}`} className="shrink-0 rounded-full">
+          <PostAuthorAvatar post={post} size={40} />
+        </button>
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button type="button" onClick={(e) => { e.stopPropagation(); post.communityId ? onCommunity() : onCreator(); }} className="truncate text-left text-[15px] font-semibold text-ink" data-testid="post-community-name">
+              {title}
+            </button>
+            {isOwnerPost && (
+              <span className="shrink-0 rounded-full bg-accent px-1.5 py-[1px] text-[10px] font-bold uppercase tracking-wide text-white" data-testid="post-owner-badge">
+                Owner
+              </span>
+            )}
+          </div>
+          <button type="button" onClick={(e) => { e.stopPropagation(); onCreator(); }} className="block max-w-full truncate text-left text-[12px] text-muted">
+            {post.authorUsername ? `@${post.authorUsername}` : post.authorName}
+            {' · '}
+            {timeAgo(post.createdAt || post.timestamp)}
+            {typeLabel ? ` · ${typeLabel}` : ''}
+          </button>
+        </div>
+        <button type="button" aria-label="Post options" data-testid="post-menu" onClick={(e) => { e.stopPropagation(); setMenuOpen(true); }} className="-mr-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink">
+          <MoreVertical className="h-5 w-5" />
+        </button>
+      </div>
+
+      {/* 2. caption, above the media (readable size, "more" / "less", tappable phone / link / email) */}
+      {post.content && <CaptionBlock text={post.content} className="px-4 pt-2.5" />}
+
+      {(post.offerDetails || post.eventDetails) && (
+        <div className="space-y-3 px-4 pt-3">
+          {post.offerDetails && (
+          <div className="flex items-center gap-3 rounded-2xl bg-white p-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
+              <Tag className="h-5 w-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-ink">{post.offerDetails.discount || `${post.offerDetails.discountPercent || ''}% off`}</p>
+              {post.offerDetails.code && <p className="truncate text-xs tracking-wide text-muted">Code {post.offerDetails.code}</p>}
+            </div>
+            {post.offerDetails.code && (
+              <Button
+                size="sm"
+                variant={copied ? 'secondary' : 'accent'}
+                icon={copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                onClick={() => {
+                  navigator.clipboard?.writeText(post.offerDetails!.code!).catch(() => undefined);
+                  haptic();
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1600);
+                }}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </Button>
+            )}
+          </div>
+        )}
+
+        {post.eventDetails && (
+          <div className="space-y-1 rounded-2xl bg-white p-3 text-sm">
+            <p className="flex items-center gap-2 font-semibold text-ink">
+              <Calendar className="h-4 w-4 text-accent" /> {post.eventDetails.title || 'Community event'}
+            </p>
+            <p className="pl-6 text-xs text-muted">
+              {post.eventDetails.date}
+              {post.eventDetails.time ? ` · ${post.eventDetails.time}` : ''}
+            </p>
+            {post.eventDetails.location && (
+              <p className="flex items-center gap-1.5 pl-6 text-xs text-muted">
+                <MapPin className="h-3.5 w-3.5" /> {post.eventDetails.location}
+              </p>
+            )}
+          </div>
+        )}
+        </div>
+      )}
+
+      {/* 3. media in its saved ratio (swipeable carousel) */}
+      {hasImages && (
+        <div className="px-3 pt-3">
+          <PostMedia
+            post={post}
+            dots
+            onIndexChange={setSlide}
+            onOpen={(i) => onOpen(cardRef.current?.getBoundingClientRect(), i)}
+            onDoubleTapLike={guard(() => {
+              if (!like.on) like.toggle();
+            })}
+          />
+        </div>
+      )}
+
+      {/* 4. action row: like · comment · share · (delete) · save */}
+      <div className="flex items-center px-2 pt-1.5" data-testid="post-actions">
+        <button type="button" onClick={guard(like.toggle)} aria-label={like.on ? 'Unlike' : 'Like'} aria-pressed={like.on} className="flex h-11 items-center gap-1.5 rounded-full px-2 text-sm font-semibold text-ink" data-testid="like-post">
+          <HeartIcon liked={like.on} size={22} />
+          <RollingNumber value={like.count} />
+        </button>
+        <button type="button" onClick={onComments} aria-label="Comments" className="flex h-11 items-center gap-1.5 rounded-full px-2 text-sm font-semibold text-ink" data-testid="comment-post">
+          <MessageCircle className="h-[22px] w-[22px]" />
+          <RollingNumber value={post.commentsCount || 0} />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!signedIn) {
+              navigator.clipboard?.writeText(window.location.href).catch(() => undefined);
+              toast('Link copied', 'success');
+              return;
+            }
+            onShare();
+          }}
+          data-testid="share-post"
+          aria-label="Share"
+          className="flex h-11 w-11 items-center justify-center rounded-full text-ink"
+        >
+          <Send className="h-[21px] w-[21px]" />
+        </button>
+        <span className="flex-1" />
+        {isAuthor && (
+          <button type="button" aria-label="Delete post" data-testid="delete-post" onClick={() => confirmAndDeletePost(post)} className="flex h-11 w-11 items-center justify-center rounded-full text-muted">
+            <Trash2 className="h-[19px] w-[19px]" />
+          </button>
+        )}
+        <button type="button" onClick={guard(save.toggle)} aria-label={save.on ? 'Unsave' : 'Save'} aria-pressed={save.on} className="flex h-11 w-11 items-center justify-center rounded-full text-ink" data-testid="save-post">
+          <m.span key={save.on ? 's1' : 's0'} initial={save.on ? { scale: 0.5, y: -3 } : false} animate={{ scale: 1, y: 0 }} transition={{ type: 'spring', stiffness: 700, damping: 14 }} className="inline-flex">
+            <Bookmark className={`h-[21px] w-[21px] ${save.on ? 'fill-navy text-navy' : ''}`} />
+          </m.span>
+        </button>
+      </div>
+
+      {/* 5. likes + comments preview */}
+      <div className="space-y-0.5 px-4 pb-3.5" data-testid="post-meta">
+        {like.count > 0 && (
+          <p className="text-[13.5px] font-semibold text-ink">
+            {like.count === 1 ? '1 like' : `${like.count.toLocaleString()} likes`}
+          </p>
+        )}
+        {(post.commentsCount || 0) > 0 ? (
+          <button type="button" onClick={onComments} className="text-[13.5px] text-muted" data-testid="post-comments-preview">
+            {post.commentsCount === 1 ? 'View 1 comment' : `View all ${post.commentsCount} comments`}
+          </button>
+        ) : (
+          <button type="button" onClick={signedIn ? onComments : onAuth} className="text-[13.5px] text-subtle">
+            Add a comment…
+          </button>
+        )}
+      </div>
+      <ActionSheet open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} testId="post-menu-sheet" />
+    </Wrapper>
+  );
+});
+FeedPostCard.displayName = 'FeedPostCard';
+
+export default FeedScreen;

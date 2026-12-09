@@ -1,3 +1,4 @@
+import { PostMedia, postImagesOf } from '../android/components/PostMedia';
 import React, { useState, useEffect } from 'react';
 import {
   Heart,
@@ -24,6 +25,7 @@ import {
   addComment,
   deleteComment,
 } from '../firebase/firestoreService';
+import { confirmDialog } from '../android/ds/ConfirmDialog';
 
 interface PostCardProps {
   post: Post;
@@ -127,7 +129,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   };
 
   const handleDeletePost = async () => {
-    if (confirm('Are you sure you want to delete this post?')) {
+    if (await confirmDialog({ title: 'Delete this post?', description: "This will permanently remove the post from your community. This can't be undone.", confirmLabel: 'Delete', variant: 'danger' })) {
       await deletePost(post.id);
     }
   };
@@ -142,7 +144,7 @@ export const PostCard: React.FC<PostCardProps> = ({
 
     setSubmittingComment(true);
     try {
-      await addComment(post.id, newCommentText.trim(), post.authorId, replyingToCommentId || undefined);
+      await addComment(post.id, newCommentText.trim(), post.authorId, replyingToCommentId || undefined, post.communityId || undefined);
       setNewCommentText('');
       setReplyingToCommentId(null);
     } catch (err) {
@@ -153,7 +155,7 @@ export const PostCard: React.FC<PostCardProps> = ({
   };
 
   const handleDeleteComment = async (commentId: string) => {
-    if (confirm('Delete this comment?')) {
+    if (await confirmDialog({ title: 'Delete this comment?', description: "This can't be undone.", confirmLabel: 'Delete', variant: 'danger' })) {
       await deleteComment(commentId, post.id);
     }
   };
@@ -292,32 +294,10 @@ export const PostCard: React.FC<PostCardProps> = ({
         </div>
       )}
 
-      {/* Media Attachments (Images) */}
-      {post.mediaUrls && post.mediaUrls.length > 0 && (
-        <div className="mt-2">
-          {post.mediaUrls.length === 1 ? (
-            <div className="max-h-96 w-full overflow-hidden bg-zinc-100 dark:bg-zinc-800">
-              <img
-                src={post.mediaUrls[0]}
-                alt="Post attachment"
-                className="w-full h-full object-cover max-h-96"
-                loading="lazy"
-              />
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-1 bg-zinc-100 dark:bg-zinc-800">
-              {post.mediaUrls.map((url, i) => (
-                <div key={i} className="h-48 overflow-hidden">
-                  <img
-                    src={url}
-                    alt={`Attachment ${i + 1}`}
-                    className="w-full h-full object-cover"
-                    loading="lazy"
-                  />
-                </div>
-              ))}
-            </div>
-          )}
+      {/* Media Attachments (Images): v3 carousel */}
+      {postImagesOf(post).length > 0 && (
+        <div className="mt-2 px-4 sm:px-5">
+          <PostMedia post={post} />
         </div>
       )}
 

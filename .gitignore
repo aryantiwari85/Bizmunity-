@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Android signing secrets - never commit
+*.jks
+*.keystore
+android/keystore.properties
+tests/e2e-ui/shots/

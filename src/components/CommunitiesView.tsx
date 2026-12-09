@@ -27,6 +27,7 @@ import {
   leaveCommunity,
 } from '../firebase/firestoreService';
 import { compressImage } from '../utils/imageCompressor';
+import { confirmDialog } from '../android/ds/ConfirmDialog';
 
 interface CommunitiesViewProps {
   communities: Community[];
@@ -155,7 +156,7 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
   };
 
   const handleDelete = async (c: Community) => {
-    if (confirm(`Delete community "${c.name}"? This action cannot be undone.`)) {
+    if (await confirmDialog({ title: `Delete "${c.name}"?`, description: "This can't be undone.", confirmLabel: 'Delete', variant: 'danger' })) {
       await deleteCommunity(c.id);
       setActiveCommunity(null);
     }

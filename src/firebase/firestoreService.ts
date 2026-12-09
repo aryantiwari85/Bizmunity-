@@ -33,6 +33,8 @@ import {
   UserProfile,
 } from '../types/bizmunity';
 import { calculateCheckInStreak } from '../utils/bizmunityLogic';
+import { joinCommunityCall, leaveCommunityCall, checkInCall, redeemRewardCall } from './communityService';
+import { PostImage, PostVisibility } from '../types/bizmunity';
 
 // ==========================================
 // NOTIFICATIONS
@@ -145,6 +147,11 @@ export async function createCommunity(
     maxDailyCheckIns?: number;
     checkInRewardDays?: number;
     checkInRewardDesc?: string;
+  },
+  privacy?: {
+    type?: 'public' | 'private';
+    isHidden?: boolean;
+    requireApproval?: boolean;
   }
 ): Promise<Community> {
   const user = auth.currentUser;
@@ -196,22 +203,25 @@ export async function createCommunity(
         customCheckInSettings?.checkInCode ||
         `CHK_${commRef.id.substring(0, 6).toUpperCase()}_${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
       milestones: customCheckInSettings?.milestones || defaultMilestones,
+      streakType: customCheckInSettings?.streakType || 'daily',
     },
+    // v3: privacy + medals (defaults: public, Silver 10,000 / Gold 25,000)
+    type: privacy?.type === 'private' ? 'private' : 'public',
+    isHidden: privacy?.type === 'private' ? !!privacy?.isHidden : false,
+    requireApproval: privacy?.type === 'private' ? !!privacy?.requireApproval : false,
+    managerIds: [],
+    silverThreshold: 10000,
+    goldThreshold: 25000,
+    vipPerks: [],
+    engagementPoints: { post: 20, comment: 5, join: 15 },
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
 
   try {
+    // The owner's member record, counts and business-account flag are created by the
+    // onCommunityCreated Cloud Function (members can't be written from the app).
     await setDoc(commRef, newComm);
-
-    // Auto-join owner as admin/owner in communityMembers
-    const memberDocId = `${newComm.id}_${user.uid}`;
-    await setDoc(doc(db, 'communityMembers', memberDocId), {
-      communityId: newComm.id,
-      userId: user.uid,
-      role: 'owner',
-      joinedAt: new Date().toISOString(),
-    });
 
     // Initialize Community Analytics document
     await setDoc(doc(db, 'communityAnalytics', newComm.id), {
@@ -226,13 +236,6 @@ export async function createCommunity(
       totalRedemptions: 0,
       weeklyGrowth: 0,
       updatedAt: new Date().toISOString(),
-    });
-
-    // Update user's created count
-    await updateDoc(doc(db, 'users', user.uid), {
-      createdCommunitiesCount: increment(1),
-      joinedCommunitiesCount: increment(1),
-      loyaltyPoints: increment(50), // reward for community creation
     });
 
     return newComm;
@@ -263,80 +266,13 @@ export async function deleteCommunity(communityId: string): Promise<void> {
   }
 }
 
-export async function joinCommunity(communityId: string, communityName?: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Please sign in to join this community.');
-
-  const memberDocId = `${communityId}_${user.uid}`;
-  const memberRef = doc(db, 'communityMembers', memberDocId);
-  const commRef = doc(db, 'communities', communityId);
-  const userRef = doc(db, 'users', user.uid);
-
-  try {
-    await runTransaction(db, async (txn) => {
-      const snap = await txn.get(memberRef);
-      if (snap.exists()) return; // already a member
-
-      txn.set(memberRef, {
-        communityId,
-        userId: user.uid,
-        role: 'member',
-        joinedAt: new Date().toISOString(),
-      });
-
-      txn.update(commRef, {
-        memberCount: increment(1),
-        updatedAt: new Date().toISOString(),
-      });
-
-      txn.update(userRef, {
-        joinedCommunitiesCount: increment(1),
-        loyaltyPoints: increment(15), // Reward for joining community
-      });
-    });
-
-    // Notify community owner
-    const commSnap = await getDoc(commRef);
-    if (commSnap.exists()) {
-      sendNotification(
-        commSnap.data().ownerId,
-        'community_update',
-        'New Community Member',
-        `${user.displayName || 'A member'} joined ${communityName || 'your community'}!`,
-        communityId
-      );
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `communityMembers/${memberDocId}`);
-  }
+export async function joinCommunity(communityId: string, _communityName?: string): Promise<void> {
+  // v3: server-side (Cloud Function) so membership and join points can't be forged.
+  await joinCommunityCall({ communityId });
 }
 
 export async function leaveCommunity(communityId: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) return;
-
-  const memberDocId = `${communityId}_${user.uid}`;
-  const memberRef = doc(db, 'communityMembers', memberDocId);
-  const commRef = doc(db, 'communities', communityId);
-  const userRef = doc(db, 'users', user.uid);
-
-  try {
-    await runTransaction(db, async (txn) => {
-      const snap = await txn.get(memberRef);
-      if (!snap.exists()) return;
-
-      txn.delete(memberRef);
-      txn.update(commRef, {
-        memberCount: increment(-1),
-        updatedAt: new Date().toISOString(),
-      });
-      txn.update(userRef, {
-        joinedCommunitiesCount: increment(-1),
-      });
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `communityMembers/${memberDocId}`);
-  }
+  await leaveCommunityCall({ communityId });
 }
 
 export async function followCommunity(communityId: string, communityName?: string): Promise<void> {
@@ -508,16 +444,18 @@ export function subscribeUserJoinedCommunities(
     callback([]);
     return () => {};
   }
-
-  const q = query(collection(db, 'communityMembers'), where('userId', '==', userId));
+  // v3: users/{uid}/memberships is the server-maintained list of current memberships.
   return onSnapshot(
-    q,
+    collection(db, 'users', userId, 'memberships'),
     (snapshot) => {
-      const ids = snapshot.docs.map((d) => d.data().communityId as string);
+      const ids = snapshot.docs
+        .filter((d) => ['active', 'suspended'].includes((d.data() as any).status || 'active'))
+        .map((d) => d.id);
       callback(ids);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'communityMembers');
+      console.warn('memberships subscription failed', err);
+      callback([]);
     }
   );
 }
@@ -526,40 +464,72 @@ export function subscribeUserJoinedCommunities(
 // POSTS & FEED
 // ==========================================
 
-export async function createPost(
+export function newPostId(): string {
+  return doc(collection(db, 'posts')).id;
+}
+
+export type PostExtra = {
+  eventDetails?: Post['eventDetails'];
+  offerDetails?: Post['offerDetails'];
+  tag?: string;
+};
+
+/**
+ * The full Firestore document of a published post (v3.3.0: status "published").
+ * Used by createPost (text-only / old path) and by the background upload queue when the
+ * last photo is verified.
+ */
+export function buildPostData(
+  user: { uid: string; displayName?: string | null; photoURL?: string | null },
+  postId: string,
   content: string,
   type: Post['type'] = 'text',
-  mediaUrls: string[] = [],
+  images: PostImage[] = [],
   communityId?: string,
   communityName?: string,
-  extra?: {
-    eventDetails?: Post['eventDetails'];
-    offerDetails?: Post['offerDetails'];
-    tag?: string;
+  extra?: PostExtra,
+  options?: {
+    visibility?: PostVisibility;
+    authorName?: string;
+    authorUsername?: string;
+    authorAvatar?: string;
+    createdAt?: string;
+    /** v3.5.0 Post Editor ratio + export size */
+    aspectRatio?: '4:5' | '9:16' | '16:9';
+    mediaWidth?: number;
+    mediaHeight?: number;
+    communityLogoUrl?: string;
   }
-): Promise<Post> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Please sign in to publish a post.');
-
+): Record<string, any> {
   if (!communityId) {
     throw new Error('A post must belong to a community. Please select or create a community first.');
   }
-
-  const postsRef = collection(db, 'posts');
-  const newPostDoc = doc(postsRef);
-  const commPostRef = doc(db, 'communityPosts', newPostDoc.id);
-
-  const postData = {
-    id: newPostDoc.id,
+  if (images.length > 5) throw new Error('You can add up to 5 images');
+  const now = new Date().toISOString();
+  const postData: Record<string, any> = {
+    id: postId,
     authorId: user.uid,
     ownerId: user.uid,
-    authorName: user.displayName || 'Bizmunity Creator',
-    authorUsername: user.displayName?.toLowerCase().replace(/\s+/g, '_') || 'creator',
-    authorAvatar: user.photoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${user.uid}`,
+    authorName: options?.authorName || user.displayName || 'Bizmunity Creator',
+    authorUsername: options?.authorUsername || user.displayName?.toLowerCase().replace(/\s+/g, '_') || 'creator',
+    authorAvatar:
+      options?.authorAvatar && options.authorAvatar.length < 2048
+        ? options.authorAvatar
+        : user.photoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${user.uid}`,
     communityId,
     communityName: communityName || '',
     content,
-    mediaUrls,
+    // v3 carousel (1–5). mediaUrls is kept for older app versions that only read it.
+    mediaUrls: (() => {
+      const remote = images.filter((im) => /^https?:/.test(im.url)).map((im) => im.url);
+      if (remote.length > 0 || images.length === 0) return remote;
+      // inline (data URL) fallback: give older app versions just the small cover thumbnail
+      return [images[0].thumbUrl || images[0].url];
+    })(),
+    visibility: options?.visibility || 'public',
+    // v3.3.0: posts only ever exist as "published"; posts still uploading live in the
+    // author-only pendingPosts collection (firestore.rules enforce both).
+    status: 'published',
     type,
     likesCount: 0,
     commentsCount: 0,
@@ -570,47 +540,70 @@ export async function createPost(
     tag: extra?.tag || (type === 'announcement' ? 'Announcement' : type === 'offer' ? 'Special Offer' : type === 'event' ? 'Event' : 'Discussion'),
     eventDetails: extra?.eventDetails || null,
     offerDetails: extra?.offerDetails || null,
-    timestamp: Date.now(),
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    timestamp: options?.createdAt ? new Date(options.createdAt).getTime() : Date.now(),
+    createdAt: options?.createdAt || now,
+    updatedAt: now,
   };
+  if (images.length > 0) postData.images = images;
+  // v3.5.0: the ratio box the post is shown in (only for posts made with the Post Editor)
+  if (images.length > 0 && options?.aspectRatio) {
+    postData.aspectRatio = options.aspectRatio;
+    postData.width = options.mediaWidth || images[0].width || 0;
+    postData.height = options.mediaHeight || images[0].height || 0;
+  }
+  // v3.5.0 Fix 1: a copy of the community logo for first paint (the community document stays the
+  // source of truth; inline data-URL logos are never copied, they would bloat every post)
+  if (options?.communityLogoUrl && /^https?:\/\//.test(options.communityLogoUrl) && options.communityLogoUrl.length < 2048) {
+    postData.communityLogoUrl = options.communityLogoUrl;
+  }
+  return postData;
+}
+
+export async function createPost(
+  content: string,
+  type: Post['type'] = 'text',
+  images: PostImage[] = [],
+  communityId?: string,
+  communityName?: string,
+  extra?: PostExtra,
+  options?: { postId?: string; visibility?: PostVisibility; authorName?: string; authorUsername?: string; authorAvatar?: string }
+): Promise<Post> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in to publish a post.');
+
+  const newPostDoc = options?.postId ? doc(db, 'posts', options.postId) : doc(collection(db, 'posts'));
+  const postData = buildPostData(user, newPostDoc.id, content, type, images, communityId, communityName, extra, options);
 
   try {
+    // Counters and posting points are applied by Cloud Functions (onPostCreated).
     await setDoc(newPostDoc, postData);
-    await setDoc(commPostRef, postData);
-
-    // Update community posts count
-    const commRef = doc(db, 'communities', communityId);
-    const analyticsRef = doc(db, 'communityAnalytics', communityId);
-    await updateDoc(commRef, { postsCount: increment(1), updatedAt: new Date().toISOString() }).catch(() => {});
-    await updateDoc(analyticsRef, { totalPosts: increment(1), updatedAt: new Date().toISOString() }).catch(() => {});
-
-    // Reward loyalty points for posting
-    await updateDoc(doc(db, 'users', user.uid), {
-      loyaltyPoints: increment(20),
-    });
-
     return postData as Post;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, 'posts');
   }
 }
 
+const sortByNewest = (a: Post, b: Post) =>
+  new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+
+/** Public feed: only posts everyone may read (rules refuse anything else). */
 export function subscribeFeedPosts(
   callback: (posts: Post[]) => void,
   communityIdFilter?: string,
-  postLimit: number = 30
+  postLimit: number = 30,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   let q;
   if (communityIdFilter) {
     q = query(
       collection(db, 'posts'),
       where('communityId', '==', communityIdFilter),
+      where('visibility', '==', 'public'),
       orderBy('createdAt', 'desc'),
       limit(postLimit)
     );
   } else {
-    q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(postLimit));
+    q = query(collection(db, 'posts'), where('visibility', '==', 'public'), orderBy('createdAt', 'desc'), limit(postLimit));
   }
 
   return onSnapshot(
@@ -620,15 +613,71 @@ export function subscribeFeedPosts(
       callback(posts);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'posts');
+      console.warn('feed subscription failed', err);
+      // v3.4.0: callers that handle errors keep what they already have (the viewer shows Retry)
+      if (onError) onError(err);
+      else callback([]);
     }
   );
 }
 
+/**
+ * Posts the signed-in user may additionally read: followers-only posts of private accounts they follow
+ * (and their own), and posts of private communities they belong to.
+ */
+export function subscribeRestrictedPosts(
+  followedAuthorIds: string[],
+  privateCommunityIds: string[],
+  callback: (posts: Post[]) => void
+): Unsubscribe {
+  const chunks = <T,>(arr: T[], n = 30) => {
+    const out: T[][] = [];
+    for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+    return out;
+  };
+  const buckets = new Map<string, Post[]>();
+  const emit = () => {
+    const map = new Map<string, Post>();
+    buckets.forEach((list) => list.forEach((p) => map.set(p.id, p)));
+    callback([...map.values()].sort(sortByNewest));
+  };
+  const unsubs: Unsubscribe[] = [];
+  chunks([...new Set(followedAuthorIds)].slice(0, 90)).forEach((ids, idx) => {
+    const q = query(collection(db, 'posts'), where('authorId', 'in', ids), where('visibility', '==', 'followers'), orderBy('createdAt', 'desc'), limit(30));
+    unsubs.push(
+      onSnapshot(
+        q,
+        (s) => {
+          buckets.set(`f${idx}`, s.docs.map((d) => ({ id: d.id, ...d.data() } as Post)));
+          emit();
+        },
+        (e) => console.warn('followers posts', e)
+      )
+    );
+  });
+  chunks([...new Set(privateCommunityIds)].slice(0, 90)).forEach((ids, idx) => {
+    const q = query(collection(db, 'posts'), where('communityId', 'in', ids), where('visibility', '==', 'community'), orderBy('createdAt', 'desc'), limit(30));
+    unsubs.push(
+      onSnapshot(
+        q,
+        (s) => {
+          buckets.set(`c${idx}`, s.docs.map((d) => ({ id: d.id, ...d.data() } as Post)));
+          emit();
+        },
+        (e) => console.warn('community posts', e)
+      )
+    );
+  });
+  if (unsubs.length === 0) callback([]);
+  return () => unsubs.forEach((u) => u());
+}
+
+/** Members-only posts of one private community (the rules check membership). */
 export function subscribeCommunityPosts(
   communityId: string,
   callback: (posts: Post[]) => void,
-  limitCount: number = 50
+  limitCount: number = 50,
+  visibility: PostVisibility = 'community'
 ): Unsubscribe {
   if (!communityId) {
     callback([]);
@@ -637,6 +686,7 @@ export function subscribeCommunityPosts(
   const q = query(
     collection(db, 'posts'),
     where('communityId', '==', communityId),
+    where('visibility', '==', visibility),
     orderBy('createdAt', 'desc'),
     limit(limitCount)
   );
@@ -648,7 +698,8 @@ export function subscribeCommunityPosts(
       callback(posts);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'posts');
+      console.warn('community posts subscription failed', err);
+      callback([]);
     }
   );
 }
@@ -671,15 +722,18 @@ export async function deletePost(postId: string, communityId?: string): Promise<
       resolvedCommId = resolvedCommId || data.communityId;
     }
 
+    // Counters, the old communityPosts copy and every Storage image are removed by onPostDeleted.
+    void resolvedCommId;
+    void commPostRef;
+    const inlinePhotoIds: string[] = snap.exists()
+      ? ((snap.data().images || []) as PostImage[])
+          .map((im) => im?.path || '')
+          .filter((p) => p.startsWith('postPhotos/'))
+          .map((p) => p.slice('postPhotos/'.length))
+      : [];
     await deleteDoc(postRef);
-    await deleteDoc(commPostRef).catch(() => {});
-
-    if (resolvedCommId) {
-      const commRef = doc(db, 'communities', resolvedCommId);
-      const analyticsRef = doc(db, 'communityAnalytics', resolvedCommId);
-      await updateDoc(commRef, { postsCount: increment(-1) }).catch(() => {});
-      await updateDoc(analyticsRef, { totalPosts: increment(-1) }).catch(() => {});
-    }
+    // v3.3.0: photos stored without Firebase Storage live in postPhotos/{id}; remove them too.
+    await Promise.all(inlinePhotoIds.map((id) => deleteDoc(doc(db, 'postPhotos', id)).catch(() => {})));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `posts/${postId}`);
   }
@@ -693,9 +747,9 @@ export async function editPost(postId: string, newContent: string): Promise<void
   const commPostRef = doc(db, 'communityPosts', postId);
 
   const updates = { content: newContent, updatedAt: new Date().toISOString() };
+  void commPostRef;
   try {
     await updateDoc(postRef, updates);
-    await updateDoc(commPostRef, updates).catch(() => {});
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `posts/${postId}`);
   }
@@ -705,9 +759,9 @@ export async function pinPost(postId: string, pinned: boolean): Promise<void> {
   const postRef = doc(db, 'posts', postId);
   const commPostRef = doc(db, 'communityPosts', postId);
   const updates = { pinned, updatedAt: new Date().toISOString() };
+  void commPostRef;
   try {
     await updateDoc(postRef, updates);
-    await updateDoc(commPostRef, updates).catch(() => {});
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `posts/${postId}`);
   }
@@ -717,9 +771,9 @@ export async function archivePost(postId: string, archived: boolean): Promise<vo
   const postRef = doc(db, 'posts', postId);
   const commPostRef = doc(db, 'communityPosts', postId);
   const updates = { archived, updatedAt: new Date().toISOString() };
+  void commPostRef;
   try {
     await updateDoc(postRef, updates);
-    await updateDoc(commPostRef, updates).catch(() => {});
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `posts/${postId}`);
   }
@@ -735,11 +789,8 @@ export async function toggleLikePost(post: Post, isCurrentlyLiked: boolean): Pro
 
   try {
     if (isCurrentlyLiked) {
-      await deleteDoc(likeRef);
-      await updateDoc(postRef, {
-        likesCount: increment(-1),
-        updatedAt: new Date().toISOString(),
-      });
+      void postRef;
+      await deleteDoc(likeRef); // likesCount is updated by Cloud Functions
       return false;
     } else {
       await setDoc(likeRef, {
@@ -747,10 +798,6 @@ export async function toggleLikePost(post: Post, isCurrentlyLiked: boolean): Pro
         targetId: post.id,
         targetType: 'post',
         createdAt: new Date().toISOString(),
-      });
-      await updateDoc(postRef, {
-        likesCount: increment(1),
-        updatedAt: new Date().toISOString(),
       });
 
       // Send notification to author
@@ -779,21 +826,14 @@ export async function toggleSavePost(postId: string, isCurrentlySaved: boolean):
 
   try {
     if (isCurrentlySaved) {
-      await deleteDoc(saveRef);
-      await updateDoc(postRef, {
-        savesCount: increment(-1),
-        updatedAt: new Date().toISOString(),
-      });
+      void postRef;
+      await deleteDoc(saveRef); // savesCount is updated by Cloud Functions
       return false;
     } else {
       await setDoc(saveRef, {
         userId: user.uid,
         postId,
         createdAt: new Date().toISOString(),
-      });
-      await updateDoc(postRef, {
-        savesCount: increment(1),
-        updatedAt: new Date().toISOString(),
       });
       return true;
     }
@@ -848,7 +888,8 @@ export async function addComment(
   postId: string,
   content: string,
   postAuthorId?: string,
-  parentCommentId?: string
+  parentCommentId?: string,
+  communityId?: string
 ): Promise<Comment> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in to comment.');
@@ -864,22 +905,17 @@ export async function addComment(
     authorAvatar: user.photoURL || `https://api.dicebear.com/7.x/shapes/svg?seed=${user.uid}`,
     content,
     parentCommentId: parentCommentId || null,
+    // v3: lets the rules block suspended/banned members from commenting in this community
+    communityId: communityId || null,
     likesCount: 0,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
 
   try {
+    void postRef;
     const docRef = await addDoc(commentsRef, commentData);
-    await updateDoc(postRef, {
-      commentsCount: increment(1),
-      updatedAt: new Date().toISOString(),
-    });
-
-    // Reward for active engagement
-    await updateDoc(doc(db, 'users', user.uid), {
-      loyaltyPoints: increment(5),
-    });
+    // commentsCount and comment points are applied by Cloud Functions (onCommentCreated).
 
     if (postAuthorId) {
       sendNotification(
@@ -913,11 +949,8 @@ export function subscribeComments(postId: string, callback: (comments: Comment[]
 
 export async function deleteComment(commentId: string, postId: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'comments', commentId));
-    await updateDoc(doc(db, 'posts', postId), {
-      commentsCount: increment(-1),
-      updatedAt: new Date().toISOString(),
-    });
+    void postId;
+    await deleteDoc(doc(db, 'comments', commentId)); // commentsCount updated by Cloud Functions
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `comments/${commentId}`);
   }
@@ -927,74 +960,36 @@ export async function deleteComment(commentId: string, postId: string): Promise<
 // FOLLOW SYSTEM
 // ==========================================
 
+/**
+ * Kept for older call sites. v3 follows live in socialService (requests for private accounts);
+ * counts and notifications are maintained by Cloud Functions.
+ */
 export async function toggleFollowUser(
   firstArg: string,
   secondArg: string,
   thirdArg?: boolean
 ): Promise<boolean> {
   const user = auth.currentUser;
-  let followerId: string;
-  let targetUserId: string;
-  let isFollowing: boolean;
-
-  if (typeof thirdArg === 'boolean') {
-    if (!user) throw new Error('Please sign in to follow.');
-    followerId = user.uid;
-    targetUserId = firstArg;
-    isFollowing = thirdArg;
-  } else {
-    followerId = firstArg;
-    targetUserId = secondArg;
-    const followId = `${followerId}_${targetUserId}`;
-    const followSnap = await getDoc(doc(db, 'followers', followId));
-    isFollowing = followSnap.exists();
+  if (!user) throw new Error('Please sign in to follow.');
+  const targetUserId = typeof thirdArg === 'boolean' ? firstArg : secondArg;
+  const followRef = doc(db, 'followers', `${user.uid}_${targetUserId}`);
+  const snap = await getDoc(followRef);
+  if (snap.exists()) {
+    await deleteDoc(followRef);
+    return false;
   }
-
-  const followId = `${followerId}_${targetUserId}`;
-  const followerRef = doc(db, 'followers', followId);
-  const followingRef = doc(db, 'following', followId);
-  const myUserRef = doc(db, 'users', followerId);
-  const targetUserRef = doc(db, 'users', targetUserId);
-
-  try {
-    if (isFollowing) {
-      await deleteDoc(followerRef);
-      await deleteDoc(followingRef);
-      await updateDoc(myUserRef, { followingCount: increment(-1) }).catch(() => {});
-      await updateDoc(targetUserRef, { followersCount: increment(-1) }).catch(() => {});
-      return false;
-    } else {
-      await setDoc(followerRef, {
-        id: followId,
-        followerId: followerId,
-        targetId: targetUserId,
-        targetType: 'user',
-        createdAt: new Date().toISOString(),
-      });
-      await setDoc(followingRef, {
-        id: followId,
-        userId: followerId,
-        targetId: targetUserId,
-        targetType: 'user',
-        createdAt: new Date().toISOString(),
-      });
-      await updateDoc(myUserRef, { followingCount: increment(1) }).catch(() => {});
-      await updateDoc(targetUserRef, { followersCount: increment(1) }).catch(() => {});
-
-      if (user && user.uid === followerId) {
-        sendNotification(
-          targetUserId,
-          'follow',
-          'New Follower',
-          `${user.displayName || 'Someone'} started following your profile.`,
-          user.uid
-        ).catch(() => {});
-      }
-      return true;
-    }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `followers/${followId}`);
-  }
+  const target = await getDoc(doc(db, 'users', targetUserId));
+  const t = (target.data() || {}) as UserProfile;
+  const needsApproval = !!t.isPrivate && t.accountType !== 'business' && !(t.createdCommunitiesCount > 0);
+  await setDoc(followRef, {
+    id: `${user.uid}_${targetUserId}`,
+    followerId: user.uid,
+    targetId: targetUserId,
+    targetType: 'user',
+    status: needsApproval ? 'pending' : 'accepted',
+    createdAt: new Date().toISOString(),
+  });
+  return !needsApproval;
 }
 
 export function subscribeUserFollowing(userId: string, callback: (followingIds: Set<string>) => void): Unsubscribe {
@@ -1002,16 +997,21 @@ export function subscribeUserFollowing(userId: string, callback: (followingIds: 
     callback(new Set());
     return () => {};
   }
-  const q = query(collection(db, 'following'), where('userId', '==', userId));
+  // accepted follows only (pending requests don't count as following)
+  const q = query(collection(db, 'followers'), where('followerId', '==', userId), limit(500));
   return onSnapshot(
     q,
     (snapshot) => {
       const set = new Set<string>();
-      snapshot.docs.forEach((d) => set.add(d.data().targetId));
+      snapshot.docs.forEach((d) => {
+        const data = d.data();
+        if ((data.status || 'accepted') === 'accepted') set.add(data.targetId);
+      });
       callback(set);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'following');
+      console.warn('following subscription failed', err);
+      callback(new Set());
     }
   );
 }
@@ -1142,43 +1142,11 @@ export function subscribeRewards(callback: (rewards: Reward[]) => void): Unsubsc
   );
 }
 
+/** v3: redemption runs on the server so points are spent only in the reward's own community. */
 export async function redeemReward(reward: Reward): Promise<RewardHistory> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in to redeem rewards.');
-
-  const userRef = doc(db, 'users', user.uid);
-  const historyRef = doc(collection(db, 'rewardHistory'));
-
-  try {
-    return await runTransaction(db, async (txn) => {
-      const userSnap = await txn.get(userRef);
-      if (!userSnap.exists()) throw new Error('User profile not found.');
-
-      const currentPoints = userSnap.data().loyaltyPoints || 0;
-      if (currentPoints < reward.pointsCost) {
-        throw new Error(`Insufficient points. You have ${currentPoints} points, but this reward requires ${reward.pointsCost}.`);
-      }
-
-      txn.update(userRef, {
-        loyaltyPoints: increment(-reward.pointsCost),
-      });
-
-      const historyItem: RewardHistory = {
-        id: historyRef.id,
-        userId: user.uid,
-        rewardId: reward.id,
-        rewardTitle: reward.title,
-        pointsSpent: reward.pointsCost,
-        redeemedAt: new Date().toISOString(),
-        status: 'active',
-      };
-
-      txn.set(historyRef, historyItem);
-      return historyItem;
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'rewardHistory');
-  }
+  return (await redeemRewardCall({ rewardId: reward.id })) as RewardHistory;
 }
 
 export function subscribeUserRewardHistory(
@@ -1260,58 +1228,20 @@ export function subscribeEvents(callback: (events: EventItem[]) => void): Unsubs
  * Award loyalty points from scanning a business QR code
  * Enforces duplicate prevention!
  */
+/**
+ * v3: points can no longer be written by the app. Business QR points now go through the
+ * server-side check-in (performCommunityCheckIn -> checkIn Cloud Function).
+ */
 export async function awardLoyaltyPoints(
-  userId: string,
-  points: number,
+  _userId: string,
+  _points: number,
   businessId: string,
-  businessName: string,
+  _businessName: string,
   qrCode: string
 ): Promise<{ success: boolean; newTotal: number }> {
-  const userRef = doc(db, 'users', userId);
-  const scanRecordId = `${userId}_${qrCode.replace(/[^a-zA-Z0-9]/g, '_')}`;
-  const scanRecordRef = doc(db, 'reward_history', scanRecordId);
-
-  try {
-    return await runTransaction(db, async (transaction) => {
-      const recordDoc = await transaction.get(scanRecordRef);
-      if (recordDoc.exists()) {
-        throw new Error('You have already scanned and claimed this loyalty QR reward!');
-      }
-
-      const userDoc = await transaction.get(userRef);
-      if (!userDoc.exists()) {
-        throw new Error('User account not found.');
-      }
-
-      const currentPoints = userDoc.data().loyaltyPoints || 0;
-      const newTotal = currentPoints + points;
-
-      // Update user points
-      transaction.update(userRef, {
-        loyaltyPoints: newTotal,
-        updatedAt: new Date().toISOString(),
-      });
-
-      // Write permanent reward history record
-      transaction.set(scanRecordRef, {
-        id: scanRecordId,
-        userId,
-        businessId,
-        businessName,
-        points,
-        type: 'earned',
-        description: `Earned ${points} loyalty points from ${businessName}`,
-        date: new Date().toLocaleDateString(),
-        time: new Date().toLocaleTimeString(),
-        code: qrCode,
-        createdAt: new Date().toISOString(),
-      });
-
-      return { success: true, newTotal };
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `reward_history/${scanRecordId}`);
-  }
+  const res = await checkInCall({ communityId: businessId, checkInCode: qrCode });
+  if (!res?.success) throw new Error(res?.message || 'Could not claim points.');
+  return { success: true, newTotal: res.points || 0 };
 }
 
 /**
@@ -1384,6 +1314,12 @@ export async function regenerateCommunityCheckInCode(communityId: string): Promi
 
 export interface CheckInResult {
   success: boolean;
+  points?: number;
+  medal?: string | null;
+  newMedal?: string | null;
+  longestStreak?: number;
+  bonusPoints?: number;
+  joinedNow?: boolean;
   alreadyCheckedIn?: boolean;
   message?: string;
   streak?: number;
@@ -1394,144 +1330,13 @@ export interface CheckInResult {
 }
 
 export async function performCommunityCheckIn(
-  userId: string,
+  _userId: string,
   communityId: string,
   checkInCode: string
 ): Promise<CheckInResult> {
+  // v3: computed by the checkIn Cloud Function (per-community points, streak type, medals).
   try {
-    const commRef = doc(db, 'communities', communityId);
-    const commSnap = await getDoc(commRef);
-
-    if (!commSnap.exists()) {
-      return {
-        success: false,
-        message: 'Community not found or has been removed.',
-      };
-    }
-
-    const commData = commSnap.data() as Community;
-    const settings = commData.checkInSettings;
-
-    if (settings && settings.enabled === false) {
-      return {
-        success: false,
-        message: `${commData.name} does not currently have Daily Check-In enabled.`,
-      };
-    }
-
-    // Check code validity if code is set
-    if (settings?.checkInCode && settings.checkInCode !== checkInCode) {
-      return {
-        success: false,
-        message: 'This Check-In QR is outdated or invalid. Please scan the current QR from the business.',
-      };
-    }
-
-    const todayStr = new Date().toISOString().split('T')[0];
-    const userCheckInId = `${communityId}_${userId}_${todayStr}`;
-    const todayCheckInRef = doc(db, 'check_ins', userCheckInId);
-    const userRef = doc(db, 'users', userId);
-
-    return await runTransaction(db, async (txn) => {
-      const todayDoc = await txn.get(todayCheckInRef);
-      if (todayDoc.exists()) {
-        const existingData = todayDoc.data() as CheckInRecord;
-        return {
-          success: false,
-          alreadyCheckedIn: true,
-          streak: existingData.streak || 1,
-          communityName: commData.name,
-          message: `You've already checked in at ${commData.name} today! Come back tomorrow to continue your streak.`,
-        };
-      }
-
-      const userSnap = await txn.get(userRef);
-      const userData = userSnap.data() || {};
-
-      const lastCheckInDate = userData[`lastCheckIn_${communityId}`] || userData.lastActiveDate;
-      const currentStreak = userData[`streak_${communityId}`] || userData.streakDays || 0;
-
-      const streakCalc = calculateCheckInStreak(
-        lastCheckInDate,
-        currentStreak,
-        todayStr,
-        settings?.streakProtection || false
-      );
-
-      const basePoints = settings?.pointsPerCheckIn || 10;
-      let totalPoints = basePoints;
-
-      // Check for milestone reward for this exact streak day
-      let milestoneReward: string | undefined = undefined;
-      if (settings?.milestones && Array.isArray(settings.milestones)) {
-        const found = settings.milestones.find((m) => m.day === streakCalc.newStreak);
-        if (found) {
-          milestoneReward = found.reward;
-          if (found.bonusPoints && found.bonusPoints > 0) {
-            totalPoints += found.bonusPoints;
-          }
-        }
-      }
-
-      // Record check-in
-      const checkInRecord: CheckInRecord = {
-        id: userCheckInId,
-        userId,
-        communityId,
-        communityName: commData.name,
-        streak: streakCalc.newStreak,
-        pointsEarned: totalPoints,
-        milestoneReward,
-        dateStr: todayStr,
-        timestamp: new Date().toISOString(),
-      };
-      txn.set(todayCheckInRef, checkInRecord);
-      txn.set(doc(db, 'communityCheckins', userCheckInId), checkInRecord);
-
-      // Update community analytics checkins
-      const commAnalyticsRef = doc(db, 'communityAnalytics', communityId);
-      txn.update(commAnalyticsRef, {
-        totalCheckins: increment(1),
-        totalPointsAwarded: increment(totalPoints),
-        updatedAt: new Date().toISOString(),
-      });
-
-      // Record in reward_history for audit and rewards section
-      const historyId = `chk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      txn.set(doc(db, 'reward_history', historyId), {
-        id: historyId,
-        userId,
-        businessId: communityId,
-        businessName: commData.name,
-        points: totalPoints,
-        type: 'earned',
-        description: milestoneReward
-          ? `Checked in at ${commData.name} (Day ${streakCalc.newStreak} Streak! Reached milestone: ${milestoneReward})`
-          : `Daily Check-In at ${commData.name} (Day ${streakCalc.newStreak} Streak)`,
-        date: new Date().toLocaleDateString(),
-        time: new Date().toLocaleTimeString(),
-        createdAt: new Date().toISOString(),
-      });
-
-      // Update user document
-      txn.update(userRef, {
-        loyaltyPoints: increment(totalPoints),
-        streakDays: streakCalc.newStreak,
-        lastActiveDate: todayStr,
-        [`streak_${communityId}`]: streakCalc.newStreak,
-        [`lastCheckIn_${communityId}`]: todayStr,
-        updatedAt: new Date().toISOString(),
-      });
-
-      return {
-        success: true,
-        streak: streakCalc.newStreak,
-        pointsEarned: totalPoints,
-        milestoneReward,
-        communityName: commData.name,
-        communityId,
-      };
-    });
+    return (await checkInCall({ communityId, checkInCode })) as CheckInResult;
   } catch (err: any) {
     console.error('Check-in error:', err);
     return {
@@ -1561,9 +1366,18 @@ export async function getUserProfile(userId: string): Promise<any | null> {
  */
 export async function getUserPosts(userId: string): Promise<Post[]> {
   try {
-    const q = query(collection(db, 'posts'), where('authorId', '==', userId), limit(20));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post));
+    // v3: public posts, plus followers-only posts when the rules allow (owner / approved follower).
+    const pub = await getDocs(query(collection(db, 'posts'), where('authorId', '==', userId), where('visibility', '==', 'public'), limit(20)));
+    let more: Post[] = [];
+    try {
+      const f = await getDocs(query(collection(db, 'posts'), where('authorId', '==', userId), where('visibility', '==', 'followers'), limit(20)));
+      more = f.docs.map((d) => ({ id: d.id, ...d.data() } as Post));
+    } catch {
+      more = []; // not an approved follower
+    }
+    return [...pub.docs.map((d) => ({ id: d.id, ...d.data() } as Post)), ...more].sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'posts');
   }
@@ -1585,6 +1399,7 @@ export async function getUserCommunities(userId: string): Promise<Community[]> {
 /**
  * Send direct message
  */
+/** @deprecated v3 uses chats/{chatId}/messages (chatService). Kept for compatibility. */
 export async function sendDirectMessage(senderId: string, receiverId: string, content: string): Promise<void> {
   try {
     await addDoc(collection(db, 'messages'), {

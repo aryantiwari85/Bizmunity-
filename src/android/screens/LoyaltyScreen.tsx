@@ -1,22 +1,20 @@
 import React, { useState } from 'react';
-import {
-  Award,
-  Sparkles,
-  Flame,
-  Gift,
-  Tag,
-  Copy,
-  Check,
-  Clock,
-  PlusCircle,
-  Loader2,
-  X,
-  QrCode,
-  Scan,
-} from 'lucide-react';
-import { Offer, Reward, RewardHistory, Community } from '../../types/bizmunity';
+import { m } from 'motion/react';
+import { Flame, Gift, Tag, Copy, Check, Plus, QrCode, ScanLine, Ticket, Lock } from 'lucide-react';
+import { Offer, Reward, RewardHistory, Community, Membership } from '../../types/bizmunity';
+import { CommunityPointsCard } from '../components/CommunityPointsCard';
+import { EmptyState } from '../ds/Card';
+import { Button, IconButton } from '../ds/Button';
+import { Tabs } from '../ds/Chip';
+import { Input } from '../ds/Input';
+import { BottomSheet } from '../ds/BottomSheet';
+import { CountUp, MedalIcon, SectionTitle } from '../ds/Bits';
+import { toast } from '../ds/Toast';
+import { listItem } from '../ds/motion';
 import { useAuth } from '../../context/AuthContext';
 import { createOffer, createReward, redeemReward } from '../../firebase/firestoreService';
+import { confirmDialog } from '../ds/ConfirmDialog';
+import { Select } from '../ds/FormControls';
 
 interface LoyaltyScreenProps {
   offers: Offer[];
@@ -26,6 +24,8 @@ interface LoyaltyScreenProps {
   onOpenQR?: () => void;
   onOpenScanner?: () => void;
   onOpenAuth: () => void;
+  memberships?: Membership[];
+  onOpenCommunityRewards?: (communityId: string) => void;
 }
 
 export const LoyaltyScreen: React.FC<LoyaltyScreenProps> = ({
@@ -36,6 +36,8 @@ export const LoyaltyScreen: React.FC<LoyaltyScreenProps> = ({
   onOpenQR,
   onOpenScanner,
   onOpenAuth,
+  memberships = [],
+  onOpenCommunityRewards,
 }) => {
   const { currentUser, userProfile } = useAuth();
   const [tab, setTab] = useState<'rewards' | 'offers' | 'history'>('rewards');
@@ -54,26 +56,21 @@ export const LoyaltyScreen: React.FC<LoyaltyScreenProps> = ({
   const [selectedCommId, setSelectedCommId] = useState('');
   const [creating, setCreating] = useState(false);
 
-  const currentPoints = userProfile?.loyaltyPoints || 0;
-  const streakDays = userProfile?.streakDays || 1;
-
-  let tier = 'Bronze Member';
-  let nextTarget = 500;
-  if (currentPoints >= 2000) {
-    tier = 'Diamond Founder';
-    nextTarget = 5000;
-  } else if (currentPoints >= 1000) {
-    tier = 'Platinum Pioneer';
-    nextTarget = 2000;
-  } else if (currentPoints >= 500) {
-    tier = 'Gold Partner';
-    nextTarget = 1000;
-  } else if (currentPoints >= 200) {
-    tier = 'Silver Member';
-    nextTarget = 500;
-  }
-
-  const progressPercent = Math.min(100, Math.round((currentPoints / nextTarget) * 100));
+  // v3: points, streaks and medals are per community. The pre-v3 global balance is kept as "earlier points".
+  const myCommunities = memberships
+    .filter((m) => m.status === 'active' || m.status === 'suspended')
+    .sort((a, b) => (b.points || 0) - (a.points || 0));
+  const legacyPoints = (userProfile as any)?.legacyPoints ?? userProfile?.loyaltyPoints ?? 0;
+  const communityPointsTotal = myCommunities.reduce((s, m) => s + (m.points || 0), 0);
+  const currentPoints = communityPointsTotal + legacyPoints;
+  const streakDays = Math.max(0, ...myCommunities.map((m) => m.currentStreak || 0));
+  const medalCounts = {
+    gold: myCommunities.filter((m) => m.medal === 'gold').length,
+    silver: myCommunities.filter((m) => m.medal === 'silver').length,
+    bronze: myCommunities.filter((m) => m.medal === 'bronze').length,
+  };
+  const pointsFor = (communityId?: string | null) =>
+    communityId ? myCommunities.find((m) => m.communityId === communityId)?.points || 0 : legacyPoints;
 
   const handleCopy = (code: string) => {
     navigator.clipboard.writeText(code);
@@ -87,18 +84,33 @@ export const LoyaltyScreen: React.FC<LoyaltyScreenProps> = ({
       return;
     }
 
-    if (currentPoints < reward.pointsCost) {
-      alert(`You need ${reward.pointsCost} points, but have ${currentPoints} points.`);
+    const available = pointsFor(reward.communityId);
+    if (available < reward.pointsCost) {
+      toast(
+        reward.communityId
+          ? `You need ${reward.pointsCost} points in ${reward.communityName || 'this community'}, but have ${available}.`
+          : `You need ${reward.pointsCost} points, but have ${available}.`,
+        'error',
+        3600
+      );
       return;
     }
 
-    if (confirm(`Redeem "${reward.title}" for ${reward.pointsCost} points?`)) {
+    const ok = await confirmDialog({
+      title: `Redeem "${reward.title}"?`,
+      description: `This uses ${reward.pointsCost} points${reward.communityName ? ` from ${reward.communityName}` : ''}. Show the reward at the business to use it.`,
+      confirmLabel: 'Redeem',
+      variant: 'default',
+      icon: <Gift className="h-6 w-6" strokeWidth={2.2} />,
+    });
+    if (ok) {
       setRedeemingId(reward.id);
       try {
         await redeemReward(reward);
+        toast(`Unlocked: ${reward.title}`, 'success');
         setTab('history');
       } catch (err: any) {
-        alert(err.message || 'Redemption failed.');
+        toast(err.message || 'Redemption failed.', 'error');
       } finally {
         setRedeemingId(null);
       }
@@ -135,351 +147,237 @@ export const LoyaltyScreen: React.FC<LoyaltyScreenProps> = ({
       setItemTitle('');
       setItemDesc('');
       setOfferCode('');
+      toast('Published', 'success');
     } catch (err: any) {
-      alert(err.message);
+      toast(err.message || 'Could not publish', 'error');
     } finally {
       setCreating(false);
     }
   };
 
-  return (
-    <div className="flex-1 flex flex-col bg-zinc-50 dark:bg-zinc-950 overflow-hidden text-zinc-900 dark:text-white">
-      {/* Top Header */}
-      <div className="p-4 bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between shrink-0">
-        <div>
-          <h2 className="font-black text-lg flex items-center gap-2">
-            <Award className="w-5 h-5 text-orange-500" />
-            Loyalty Club & Perks
-          </h2>
-          <p className="text-[10px] text-zinc-400">Earn points on streaks & redeem business vouchers</p>
-        </div>
+  const TABS = [
+    { value: 'rewards' as const, label: 'Catalog' },
+    { value: 'offers' as const, label: 'Deals' },
+    { value: 'history' as const, label: 'Unlocked' },
+  ];
 
-        <div className="flex items-center gap-1.5">
-          {onOpenQR && (
-            <button
-              onClick={onOpenQR}
-              className="p-1.5 text-orange-500 hover:bg-orange-50 dark:hover:bg-zinc-800 rounded-xl text-xs font-bold flex items-center gap-1 border border-orange-500/20"
-              title="Rewards QR"
-            >
-              <QrCode className="w-4 h-4" />
-            </button>
-          )}
-          <button
+  return (
+    <div className="flex flex-1 flex-col overflow-hidden bg-white text-ink" data-testid="rewards-screen">
+      <header className="flex shrink-0 items-center justify-between px-4 pb-2 pt-3">
+        <h1 className="text-display font-bold tracking-tight">Rewards</h1>
+        <div className="flex items-center gap-2">
+          <IconButton
+            label="Publish a perk"
             onClick={() => {
               if (!currentUser) onOpenAuth();
               else setShowCreateModal(true);
             }}
-            className="p-1.5 bg-orange-500/10 text-orange-600 dark:text-orange-400 rounded-xl text-xs font-bold flex items-center gap-1"
           >
-            <PlusCircle className="w-4 h-4" /> Perk
-          </button>
+            <Plus className="h-5 w-5" />
+          </IconButton>
         </div>
-      </div>
+      </header>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-20">
-        {/* Android Material Loyalty Wallet Card */}
-        <div className="bg-gradient-to-br from-zinc-900 via-zinc-900 to-orange-950 rounded-3xl p-5 text-white shadow-lg space-y-4 relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-orange-500/20 text-orange-300 border border-orange-500/30 flex items-center gap-1">
-              <Sparkles className="w-3 h-3" /> {tier}
-            </span>
-
-            <span className="flex items-center gap-1 text-xs font-bold text-amber-400">
-              <Flame className="w-3.5 h-3.5 fill-current" /> {streakDays}d Streak
-            </span>
-          </div>
-
-          <div>
-            <span className="text-3xl font-black">{currentPoints}</span>
-            <span className="text-xs text-orange-400 ml-1.5 font-bold">PTS</span>
-            <p className="text-[11px] text-zinc-400 mt-0.5">Bizmunity Wallet Balance</p>
-          </div>
-
-          <div>
-            <div className="flex justify-between text-[10px] text-zinc-400 mb-1">
-              <span>Next Milestone</span>
-              <span>{currentPoints} / {nextTarget}</span>
+      <div className="flex-1 space-y-6 overflow-y-auto overscroll-contain px-4 pb-nav pt-2">
+        {/* navy points card */}
+        <m.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+          className="relative overflow-hidden rounded-card bg-navy p-5 text-white"
+        >
+          <span className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-accent/25 blur-3xl" aria-hidden />
+          <div className="relative flex items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-medium text-white/70">Your points</p>
+              <p className="mt-1 text-[34px] font-bold leading-none tracking-tight">
+                <CountUp value={currentPoints} className="" />
+                <span data-testid="total-points" className="sr-only">
+                  {currentPoints.toLocaleString('en-IN')}
+                </span>
+              </p>
             </div>
-            <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 rounded-full"
-                style={{ width: `${progressPercent}%` }}
-              />
+            <div className="text-right">
+              <p className="text-sm font-medium text-white/70">Best streak</p>
+              <p className="mt-1 flex items-center justify-end gap-1 text-xl font-bold">
+                <Flame className="h-5 w-5 fill-accent text-accent" /> {streakDays} {streakDays === 1 ? 'day' : 'days'}
+              </p>
             </div>
           </div>
-
-          {/* QR Action Buttons in Rewards */}
-          <div className="flex gap-2 pt-2 border-t border-zinc-800/80">
-            {onOpenQR && (
-              <button
-                onClick={onOpenQR}
-                className="flex-1 py-2 px-3 bg-white/10 hover:bg-white/15 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-1.5 transition active:scale-95"
+          <div className="relative mt-5 grid grid-cols-3 gap-2" data-testid="medal-summary">
+            {(['bronze', 'silver', 'gold'] as const).map((lvl, i) => (
+              <m.div
+                key={lvl}
+                initial={{ opacity: 0, scale: 0.8 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ type: 'spring', stiffness: 500, damping: 22, delay: 0.15 + i * 0.07 }}
+                className="flex items-center gap-2 rounded-2xl bg-white/10 px-3 py-2.5"
               >
-                <QrCode className="w-4 h-4 text-orange-400" />
-                My Profile QR
-              </button>
-            )}
-            {onOpenScanner && (
-              <button
-                onClick={onOpenScanner}
-                className="flex-1 py-2 px-3 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-1.5 shadow-md shadow-orange-500/25 transition active:scale-95"
-              >
-                <Scan className="w-4 h-4" />
-                Scan Check-In QR
-              </button>
-            )}
+                <MedalIcon level={lvl} size={30} dim={medalCounts[lvl] === 0} />
+                <div className="leading-tight">
+                  <p className="text-lg font-bold">{medalCounts[lvl]}</p>
+                  <p className="text-[11px] capitalize text-white/70">{lvl}</p>
+                </div>
+              </m.div>
+            ))}
           </div>
-        </div>
+          <div className="relative mt-4 grid grid-cols-2 gap-2.5">
+            <button type="button" onClick={onOpenQR} className="flex h-12 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-white/12 text-sm font-semibold text-white ring-1 ring-white/25">
+              <QrCode className="h-[18px] w-[18px]" /> My Profile QR
+            </button>
+            <button type="button" onClick={onOpenScanner} className="flex h-12 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-accent text-sm font-semibold text-white">
+              <ScanLine className="h-[18px] w-[18px]" /> Scan Check-In
+            </button>
+          </div>
+        </m.section>
 
-        {/* Tab Switcher */}
-        <div className="flex p-1 bg-zinc-100 dark:bg-zinc-900 rounded-2xl text-xs font-semibold">
-          <button
-            onClick={() => setTab('rewards')}
-            className={`flex-1 py-1.5 rounded-xl transition ${
-              tab === 'rewards'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm font-bold'
-                : 'text-zinc-500'
-            }`}
-          >
-            Catalog ({rewards.length})
-          </button>
-          <button
-            onClick={() => setTab('offers')}
-            className={`flex-1 py-1.5 rounded-xl transition ${
-              tab === 'offers'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm font-bold'
-                : 'text-zinc-500'
-            }`}
-          >
-            Deals ({offers.length})
-          </button>
-          <button
-            onClick={() => setTab('history')}
-            className={`flex-1 py-1.5 rounded-xl transition ${
-              tab === 'history'
-                ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm font-bold'
-                : 'text-zinc-500'
-            }`}
-          >
-            Unlocked Rewards ({rewardHistory.length})
-          </button>
-        </div>
-
-        {/* TAB 1: REWARDS */}
-        {tab === 'rewards' && (
-          <div className="space-y-3">
-            {rewards.length === 0 ? (
-              <div className="p-8 text-center text-xs text-zinc-400">
-                No active rewards in catalog. Be the first business to publish a perk!
-              </div>
+        {/* your communities */}
+        <section>
+          <SectionTitle title="Your communities" className="!px-0" />
+          <div className="mt-2 space-y-2" data-testid="community-points-list">
+            {!currentUser ? (
+              <EmptyState icon={<Gift />} title="Sign in to collect points" text="Check in at your favourite places to earn points, streaks and medals." action={<Button onClick={onOpenAuth} arrow>Sign in</Button>} className="py-6" />
+            ) : myCommunities.length === 0 ? (
+              <EmptyState icon={<Gift />} title="No points yet" text="Join a community and scan its check-in QR to start earning." className="py-6" />
             ) : (
-              rewards.map((r) => (
-                <div
-                  key={r.id}
-                  className="p-4 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between text-xs shadow-sm"
-                >
-                  <div className="pr-2 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-zinc-900 dark:text-white">{r.title}</span>
-                      <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                        {r.badge || 'VIP'}
+              myCommunities.map((mm, i) => (
+                <m.div key={mm.communityId} variants={listItem} initial="hidden" animate="show" custom={i}>
+                  <CommunityPointsCard m={mm} onOpen={() => onOpenCommunityRewards?.(mm.communityId)} />
+                </m.div>
+              ))
+            )}
+          </div>
+        </section>
+
+        {/* catalog / deals / unlocked */}
+        <section>
+          <Tabs id="rewards" tabs={TABS} value={tab} onChange={setTab} />
+          <div className="mt-4">
+            {tab === 'rewards' && (
+              <div className="grid grid-cols-2 gap-3">
+                {rewards.length === 0 ? (
+                  <div className="col-span-2">
+                    <EmptyState icon={<Gift />} title="No rewards yet" text="Businesses haven't published perks yet." className="py-6" />
+                  </div>
+                ) : (
+                  rewards.map((r, i) => {
+                    const have = pointsFor(r.communityId);
+                    const locked = have < r.pointsCost;
+                    return (
+                      <m.div key={r.id} variants={listItem} initial="hidden" animate="show" custom={i} className="flex flex-col rounded-card bg-surface p-4">
+                        <div className="flex items-start justify-between">
+                          <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-accent">
+                            <Gift className="h-5 w-5" />
+                          </span>
+                          {locked && <Lock className="h-4 w-4 text-subtle" aria-label="Not enough points yet" />}
+                        </div>
+                        <p className="mt-3 line-clamp-2 text-sm font-semibold leading-snug text-ink">{r.title}</p>
+                        <p className="mt-0.5 truncate text-xs text-muted">{r.communityName || r.badge || 'Bizmunity'}</p>
+                        <p className="mt-2 text-sm font-bold text-accent">{r.pointsCost.toLocaleString('en-IN')} pts</p>
+                        <Button
+                          size="sm"
+                          variant={locked ? 'secondary' : 'primary'}
+                          className="mt-3 w-full"
+                          loading={redeemingId === r.id}
+                          onClick={() => handleRedeem(r)}
+                        >
+                          Redeem
+                        </Button>
+                      </m.div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {tab === 'offers' && (
+              <div className="space-y-3">
+                {offers.length === 0 ? (
+                  <EmptyState icon={<Tag />} title="No deals right now" text="Promo codes from your communities will appear here." className="py-6" />
+                ) : (
+                  offers.map((o, i) => (
+                    <m.div key={o.id} variants={listItem} initial="hidden" animate="show" custom={i} className="flex items-center gap-3 rounded-card bg-surface p-4">
+                      <span className="flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-2xl bg-accent-soft text-accent">
+                        <span className="text-base font-bold leading-none">{o.discountPercent}%</span>
+                        <span className="text-[10px] font-semibold">OFF</span>
                       </span>
-                    </div>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-2">
-                      {r.description}
-                    </p>
-                    <span className="font-black text-orange-600 dark:text-orange-400 block">
-                      {r.pointsCost} Points
-                    </span>
-                  </div>
-
-                  <button
-                    onClick={() => handleRedeem(r)}
-                    disabled={redeemingId === r.id}
-                    className="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold shadow-sm shrink-0"
-                  >
-                    {redeemingId === r.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Redeem'}
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-
-        {/* TAB 2: OFFERS */}
-        {tab === 'offers' && (
-          <div className="space-y-3">
-            {offers.length === 0 ? (
-              <div className="p-8 text-center text-xs text-zinc-400">
-                No promo codes available right now.
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-ink">{o.title}</p>
+                        <p className="truncate text-xs text-muted">{o.communityName || 'Bizmunity'}</p>
+                        <p className="mt-0.5 text-xs font-semibold tracking-wide text-ink">Code {o.code}</p>
+                      </div>
+                      <Button size="sm" variant={copiedCode === o.code ? 'secondary' : 'accent'} icon={copiedCode === o.code ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />} onClick={() => handleCopy(o.code)}>
+                        {copiedCode === o.code ? 'Copied' : 'Copy'}
+                      </Button>
+                    </m.div>
+                  ))
+                )}
               </div>
-            ) : (
-              offers.map((o) => (
-                <div
-                  key={o.id}
-                  className="p-4 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between text-xs shadow-sm"
-                >
-                  <div>
-                    <span className="text-xl font-black text-emerald-600 block">
-                      {o.discountPercent}% OFF
-                    </span>
-                    <h4 className="font-bold text-zinc-900 dark:text-white">{o.title}</h4>
-                    <p className="text-[11px] text-zinc-400 font-mono mt-1">Code: {o.code}</p>
-                  </div>
-
-                  <button
-                    onClick={() => handleCopy(o.code)}
-                    className="px-3 py-1.5 bg-emerald-600 text-white rounded-xl font-bold flex items-center gap-1 shadow-sm shrink-0"
-                  >
-                    {copiedCode === o.code ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copiedCode === o.code ? 'Copied' : 'Copy'}
-                  </button>
-                </div>
-              ))
             )}
-          </div>
-        )}
 
-        {/* TAB 3: VOUCHERS */}
-        {tab === 'history' && (
-          <div className="space-y-3">
-            {rewardHistory.length === 0 ? (
-              <div className="p-8 text-center text-xs text-zinc-400">
-                No redeemed vouchers yet. Redeem rewards with your loyalty points!
+            {tab === 'history' && (
+              <div className="space-y-3">
+                {rewardHistory.length === 0 ? (
+                  <EmptyState icon={<Ticket />} title="Nothing unlocked yet" text="Redeem rewards with your points and your vouchers will show here." className="py-6" />
+                ) : (
+                  rewardHistory.map((h, i) => (
+                    <m.div key={h.id} variants={listItem} initial="hidden" animate="show" custom={i} className="flex items-center gap-3 rounded-card bg-surface p-4">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white text-success">
+                        <Ticket className="h-5 w-5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-ink">{h.rewardTitle}</p>
+                        <p className="text-xs text-muted">Redeemed {new Date(h.redeemedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</p>
+                      </div>
+                      <span className="rounded-full bg-[#e8f6ee] px-2.5 py-1 text-[11px] font-semibold text-success">Active</span>
+                    </m.div>
+                  ))
+                )}
               </div>
-            ) : (
-              rewardHistory.map((h) => (
-                <div
-                  key={h.id}
-                  className="p-3.5 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between text-xs shadow-sm"
-                >
-                  <div>
-                    <h4 className="font-bold text-zinc-900 dark:text-white">{h.rewardTitle}</h4>
-                    <p className="text-[10px] text-zinc-400">
-                      Redeemed {new Date(h.redeemedAt).toLocaleDateString()}
-                    </p>
-                  </div>
-                  <span className="font-bold text-emerald-600 dark:text-emerald-400 uppercase text-[10px]">
-                    Active Voucher
-                  </span>
-                </div>
-              ))
             )}
           </div>
-        )}
+        </section>
       </div>
 
-      {/* CREATE OFFER / REWARD MODAL */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="w-full sm:max-w-md bg-white dark:bg-zinc-900 rounded-3xl p-5 shadow-2xl space-y-3 text-xs">
-            <div className="flex items-center justify-between pb-2 border-b border-zinc-100 dark:border-zinc-800">
-              <h3 className="font-bold text-sm">
-                {createMode === 'reward' ? 'Publish Reward Perk' : 'Publish Deal Coupon'}
-              </h3>
-              <button onClick={() => setShowCreateModal(false)} className="text-zinc-400">
-                <X className="w-4 h-4" />
-              </button>
+      {/* publish perk / deal */}
+      <BottomSheet open={showCreateModal} onClose={() => setShowCreateModal(false)} title={createMode === 'reward' ? 'Publish a reward' : 'Publish a deal'}>
+        <form onSubmit={handleCreateItem} className="space-y-4 px-5 pb-6 pt-1">
+          <Input label="Title" required value={itemTitle} onChange={(e) => setItemTitle(e.target.value)} placeholder="e.g. Free 1-on-1 strategy session" />
+          {createMode === 'reward' ? (
+            <div className="grid grid-cols-2 gap-3">
+              <Input label="Points cost" type="number" min={10} value={itemPoints} onChange={(e) => setItemPoints(Number(e.target.value))} />
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-ink">Badge</label>
+                <Select id="reward-badge" value={itemBadge} onChange={setItemBadge} sheetTitle="Badge" options={['Bronze', 'Silver', 'Gold', 'VIP'].map((b) => ({ value: b, label: b }))} />
+              </div>
             </div>
-
-            <form onSubmit={handleCreateItem} className="space-y-3">
-              <div>
-                <label className="block font-semibold mb-1">Title</label>
-                <input
-                  type="text"
-                  required
-                  value={itemTitle}
-                  onChange={(e) => setItemTitle(e.target.value)}
-                  placeholder="e.g. Free 1-on-1 Strategy Session"
-                  className="w-full p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white"
-                />
-              </div>
-
-              {createMode === 'reward' ? (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-semibold mb-1">Points Cost</label>
-                    <input
-                      type="number"
-                      min={10}
-                      value={itemPoints}
-                      onChange={(e) => setItemPoints(Number(e.target.value))}
-                      className="w-full p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Badge</label>
-                    <select
-                      value={itemBadge}
-                      onChange={(e) => setItemBadge(e.target.value)}
-                      className="w-full p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white"
-                    >
-                      <option value="Bronze">Bronze</option>
-                      <option value="Silver">Silver</option>
-                      <option value="Gold">Gold</option>
-                      <option value="VIP">VIP</option>
-                    </select>
-                  </div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-semibold mb-1">Discount %</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={offerDiscount}
-                      onChange={(e) => setOfferDiscount(Number(e.target.value))}
-                      className="w-full p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Coupon Code</label>
-                    <input
-                      type="text"
-                      required
-                      value={offerCode}
-                      onChange={(e) => setOfferCode(e.target.value.toUpperCase())}
-                      placeholder="BIZ20"
-                      className="w-full p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white font-mono"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label className="block font-semibold mb-1">Description & Terms</label>
-                <textarea
-                  rows={2}
-                  required
-                  value={itemDesc}
-                  onChange={(e) => setItemDesc(e.target.value)}
-                  placeholder="Terms of redemption..."
-                  className="w-full p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-white resize-none"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="px-3 py-1.5 rounded-xl border text-zinc-600"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className="px-4 py-1.5 bg-orange-600 text-white font-bold rounded-xl shadow-sm"
-                >
-                  {creating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Publish'}
-                </button>
-              </div>
-            </form>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <Input label="Discount %" type="number" min={1} max={100} value={offerDiscount} onChange={(e) => setOfferDiscount(Number(e.target.value))} />
+              <Input label="Coupon code" required value={offerCode} onChange={(e) => setOfferCode(e.target.value.toUpperCase())} placeholder="BIZ20" />
+            </div>
+          )}
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-ink">Description & terms</label>
+            <textarea
+              rows={3}
+              required
+              value={itemDesc}
+              onChange={(e) => setItemDesc(e.target.value)}
+              placeholder="Terms of redemption…"
+              className="w-full resize-none rounded-input bg-surface p-4 text-base text-ink placeholder:text-subtle focus:outline-none focus:ring-2 focus:ring-accent/40"
+            />
           </div>
-        </div>
-      )}
+          <div className="flex gap-2 pt-1">
+            <Button variant="secondary" className="flex-1" onClick={() => setShowCreateModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" className="flex-1" loading={creating} arrow>
+              Publish
+            </Button>
+          </div>
+        </form>
+      </BottomSheet>
     </div>
   );
 };

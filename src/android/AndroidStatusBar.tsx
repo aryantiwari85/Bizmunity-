@@ -23,9 +23,8 @@ export const AndroidStatusBar: React.FC<{ lightTheme?: boolean }> = ({ lightThem
   return (
     <div
       className={`h-7 px-5 flex items-center justify-between text-[11px] font-semibold tracking-tight select-none z-50 transition-colors ${
-        lightTheme
-          ? 'bg-transparent text-zinc-800'
-          : 'bg-zinc-950 text-white'
+        // v3.2: light theme only
+        lightTheme ? 'bg-transparent text-ink' : 'bg-white text-ink'
       }`}
     >
       {/* Android System Clock */}

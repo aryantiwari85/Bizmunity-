@@ -1,24 +1,12 @@
 import React, { useState } from 'react';
-import {
-  User,
-  Settings,
-  Edit3,
-  Calendar,
-  Flame,
-  Award,
-  Users,
-  Bookmark,
-  FileText,
-  Mail,
-  Phone,
-  LogOut,
-  QrCode,
-} from 'lucide-react';
-import { Post, Community, RewardHistory } from '../../types/bizmunity';
+import { m } from 'motion/react';
+import { Settings, Pencil, CalendarDays, Flame, QrCode, ChevronRight, Lock, ImageIcon, Bookmark, Users, Gift, Heart, MessageCircle } from 'lucide-react';
+import { Post, Community, RewardHistory, Membership } from '../../types/bizmunity';
+import { postImagesOf, MultiImageIcon, GridTile } from '../components/PostMedia';
+import { MedalBadge } from '../components/ui';
 import { useAuth } from '../../context/AuthContext';
-import { logoutUser } from '../../firebase/authService';
-
 import { BizmunityLogo } from '../../components/BizmunityLogo';
+import { Avatar, Button, IconButton, Tabs, EmptyState, CountUp, StaggerItem, VerifiedTick } from '../ds';
 
 interface ProfileScreenProps {
   userPosts: Post[];
@@ -31,7 +19,49 @@ interface ProfileScreenProps {
   onOpenQR?: () => void;
   onCommunityClick: (communityId: string) => void;
   onOpenAuth: () => void;
+  memberships?: Membership[];
+  followRequestCount?: number;
+  onOpenUserList?: (mode: 'followers' | 'following') => void;
+  /** v3.4.0: tap a grid tile -> full-screen viewer over this list */
+  onOpenPost?: (post: Post, tab: 'posts' | 'saved', list: Post[], rect?: DOMRect) => void;
 }
+
+type ProfileTab = 'posts' | 'saved' | 'communities' | 'vouchers';
+
+/** 3-column photo grid like the mockup; text-only posts get a soft text tile. */
+const PostGrid: React.FC<{ posts: Post[]; onOpen?: (p: Post, rect?: DOMRect) => void }> = ({ posts, onOpen }) => (
+  <div className="grid grid-cols-3 gap-[3px]" data-testid="profile-post-grid">
+    {posts.map((p, i) => {
+      const imgs = postImagesOf(p);
+      return (
+        <StaggerItem
+          key={p.id}
+          index={i}
+          className={`relative aspect-[4/5] overflow-hidden rounded-[6px] bg-surface ${onOpen ? 'cursor-pointer press-soft' : ''}`}
+          role={onOpen ? 'button' : undefined}
+          aria-label={onOpen ? `Open post ${i + 1}` : undefined}
+          data-testid="profile-post-tile"
+          onClick={onOpen ? (e: React.MouseEvent<HTMLDivElement>) => onOpen(p, e.currentTarget.getBoundingClientRect()) : undefined}
+        >
+          {imgs.length > 0 ? (
+            <>
+              <GridTile post={p} alt={p.content?.slice(0, 60) || 'Post'} />
+              <MultiImageIcon count={imgs.length} />
+            </>
+          ) : (
+            <div className="flex h-full w-full flex-col justify-between p-2.5">
+              <p className="line-clamp-4 text-[11px] font-medium leading-snug text-ink">{p.content}</p>
+              <span className="flex items-center gap-2 text-[10px] text-muted">
+                <span className="flex items-center gap-0.5"><Heart className="h-3 w-3" />{p.likesCount || 0}</span>
+                <span className="flex items-center gap-0.5"><MessageCircle className="h-3 w-3" />{p.commentsCount || 0}</span>
+              </span>
+            </div>
+          )}
+        </StaggerItem>
+      );
+    })}
+  </div>
+);
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   userPosts,
@@ -44,308 +74,180 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   onOpenQR,
   onCommunityClick,
   onOpenAuth,
+  memberships = [],
+  followRequestCount = 0,
+  onOpenUserList,
+  onOpenPost,
 }) => {
   const { currentUser, userProfile } = useAuth();
-  const [activeTab, setActiveTab] = useState<'posts' | 'saved' | 'communities' | 'vouchers'>('posts');
+  // v3: points live per community; the pre-v3 total is kept as "legacy" points
+  const activeMemberships = memberships.filter((m) => m.status === 'active' || m.status === 'suspended');
+  const legacyPoints = (userProfile as any)?.legacyPoints ?? userProfile?.loyaltyPoints ?? 0;
+  const totalPoints = activeMemberships.reduce((sum, m) => sum + (m.points || 0), 0) + legacyPoints;
+  const bestStreak = Math.max(0, ...activeMemberships.map((m) => m.currentStreak || 0));
+  const medalByCommunity = new Map(activeMemberships.map((m) => [m.communityId, m.medal]));
+  const [activeTab, setActiveTab] = useState<ProfileTab>('posts');
 
   if (!currentUser) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-white dark:bg-zinc-950 text-zinc-900 dark:text-white">
-        <BizmunityLogo size="lg" className="mb-4" />
-        <h2 className="text-xl font-black mb-1">Your Profile & Wallet</h2>
-        <p className="text-xs text-zinc-500 max-w-xs mb-6">
-          Sign in to view your followers, claim your @username, manage circles, and track loyalty perks.
-        </p>
-        <button
-          onClick={onOpenAuth}
-          className="w-full max-w-xs py-3 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-bold rounded-2xl shadow-lg shadow-orange-500/25 text-xs"
-        >
-          Sign In / Register
-        </button>
+      <div className="flex flex-1 flex-col items-center justify-center bg-white p-8 pb-nav text-center">
+        <BizmunityLogo size="lg" className="mb-5" />
+        <h2 className="text-title font-bold text-ink">Your profile & rewards</h2>
+        <p className="mb-6 mt-1 max-w-xs text-sm text-muted">Sign in to see your followers, claim your @username, manage circles and track your perks.</p>
+        <Button arrow onClick={onOpenAuth} className="w-full max-w-xs">Sign in / Register</Button>
       </div>
     );
   }
 
   const myJoinedCommunities = communities.filter((c) => joinedCommunityIds.includes(c.id));
+  const name = userProfile?.name || currentUser.displayName || 'Bizmunity Member';
+  const username = userProfile?.username || 'member';
+  const joined = new Date(userProfile?.createdAt || Date.now()).toLocaleDateString([], { month: 'short', year: 'numeric' });
+  const streak = bestStreak || userProfile?.streakDays || 0;
+
+  const stats: { label: string; node: React.ReactNode; onClick?: () => void; testid?: string; dot?: boolean }[] = [
+    { label: 'Followers', node: <CountUp value={userProfile?.followersCount || 0} />, onClick: () => onOpenUserList?.('followers'), testid: 'profile-followers', dot: followRequestCount > 0 },
+    { label: 'Following', node: <CountUp value={userProfile?.followingCount || 0} />, onClick: () => onOpenUserList?.('following') },
+    { label: 'Points', node: <CountUp value={totalPoints} className="text-accent" /> },
+    { label: 'Day Streak', node: <span className="inline-flex items-center gap-0.5"><Flame className="h-4 w-4 fill-accent text-accent" /><CountUp value={streak} /></span> },
+  ];
 
   return (
-    <div className="flex-1 flex flex-col bg-zinc-50 dark:bg-zinc-950 overflow-hidden text-zinc-900 dark:text-white">
-      {/* Top Header */}
-      <div className="h-12 px-4 bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between shrink-0">
-        <span className="font-bold text-xs truncate max-w-[200px]">
-          @{userProfile?.username || 'member'}
+    <div className="flex flex-1 flex-col overflow-hidden bg-white" data-testid="profile-screen">
+      <header className="flex h-14 shrink-0 items-center justify-between px-4">
+        {onOpenQR ? (
+          <IconButton label="My QR code" onClick={onOpenQR}><QrCode className="h-5 w-5" /></IconButton>
+        ) : (
+          <span className="w-11" />
+        )}
+        <span className="flex min-w-0 items-center gap-1 truncate text-base font-bold text-ink">
+          @{username}
+          {userProfile?.isPrivate && <Lock className="h-3.5 w-3.5 text-muted" aria-label="Private account" />}
         </span>
+        <IconButton label="Settings" onClick={onOpenSettings}><Settings className="h-5 w-5" /></IconButton>
+      </header>
 
-        <div className="flex items-center gap-1">
+      <div className="flex-1 overflow-y-auto overscroll-contain pb-nav">
+        <m.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="px-5 pt-2">
+          <div className="flex items-center gap-4">
+            <Avatar src={userProfile?.avatar} name={name} size={84} ring="unseen" />
+            <div className="min-w-0 flex-1">
+              <h2 className="flex items-center gap-1 truncate text-title font-bold text-ink">
+                <span className="truncate">{name}</span>
+                {(userProfile as any)?.verified && <VerifiedTick />}
+              </h2>
+              <p className="truncate text-sm text-muted">@{username}</p>
+              {userProfile?.accountType === 'business' && <p className="mt-0.5 text-xs font-semibold text-ink">Business on Bizmunity</p>}
+              <p className="mt-1 flex items-center gap-1 text-xs text-subtle"><CalendarDays className="h-3.5 w-3.5" />Joined {joined}</p>
+            </div>
+            <IconButton label="Edit Profile" onClick={onOpenEditProfile}><Pencil className="h-[18px] w-[18px]" /></IconButton>
+          </div>
+
+          <p className="mt-4 text-sm leading-relaxed text-ink">{userProfile?.bio || 'Building connections and growing communities on Bizmunity.'}</p>
+
+          <div className="mt-5 grid grid-cols-4 divide-x divide-divider rounded-card bg-surface py-3">
+            {stats.map((s) => {
+              const inner = (
+                <>
+                  <span className="block text-lg font-bold leading-tight text-ink">{s.node}</span>
+                  <span className="block whitespace-nowrap text-[11px] font-medium text-muted">{s.label}</span>
+                  {s.dot && <span className="absolute right-2 top-0 h-2 w-2 rounded-full bg-accent" aria-label="New follow requests" />}
+                </>
+              );
+              return s.onClick ? (
+                <button key={s.label} type="button" onClick={s.onClick} data-testid={s.testid} className="relative px-1 text-center">{inner}</button>
+              ) : (
+                <div key={s.label} className="relative px-1 text-center">{inner}</div>
+              );
+            })}
+          </div>
+
           {onOpenQR && (
-            <button
-              onClick={onOpenQR}
-              className="p-1.5 text-orange-500 hover:bg-orange-50 dark:hover:bg-zinc-800 rounded-full"
-              title="My QR Code"
-            >
-              <QrCode className="w-5 h-5" />
+            <button type="button" onClick={onOpenQR} className="press-soft mt-3 flex h-12 w-full items-center gap-3 rounded-full border border-divider px-4 text-left" data-testid="profile-show-qr">
+              <QrCode className="h-5 w-5 text-accent" />
+              <span className="flex-1 text-sm font-semibold text-ink">Show my QR</span>
+              <span className="text-xs text-muted">Scan to follow or connect</span>
+              <ChevronRight className="h-4 w-4 text-subtle" />
             </button>
           )}
-          <button
-            onClick={onOpenSettings}
-            className="p-1.5 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-full"
-          >
-            <Settings className="w-5 h-5" />
-          </button>
-        </div>
-      </div>
+        </m.section>
 
-      <div className="flex-1 overflow-y-auto pb-24">
-        {/* Profile Card */}
-        <div className="bg-white dark:bg-zinc-950 px-5 pt-4 pb-5 border-b border-zinc-200 dark:border-zinc-800 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3.5">
-              <div className="w-18 h-18 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-600 flex items-center justify-center text-white text-xl font-black overflow-hidden shadow-md">
-                {userProfile?.avatar ? (
-                  <img src={userProfile.avatar} alt="Avatar" className="w-full h-full object-cover" />
-                ) : (
-                  <BizmunityLogo size="md" showText={false} />
-                )}
-              </div>
-
-              <div>
-                <h2 className="text-base font-bold text-zinc-900 dark:text-white">
-                  {userProfile?.name || currentUser.displayName || 'Bizmunity Member'}
-                </h2>
-                <p className="text-xs text-orange-600 dark:text-orange-400 font-bold font-mono">
-                  @{userProfile?.username || 'member'}
-                </p>
-                <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 mt-1">
-                  <Calendar className="w-3 h-3" />
-                  <span>
-                    Joined {new Date(userProfile?.createdAt || Date.now()).toLocaleDateString([], { month: 'short', year: 'numeric' })}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <button
-              onClick={onOpenEditProfile}
-              className="p-2 border border-zinc-200 dark:border-zinc-800 rounded-xl text-zinc-600 dark:text-zinc-300 text-xs font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-900"
-              title="Edit Profile"
-            >
-              <Edit3 className="w-4 h-4" />
-            </button>
-          </div>
-
-          <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
-            {userProfile?.bio || 'Building connections and growing communities on Bizmunity.'}
-          </p>
-
-          {/* Contact meta */}
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-zinc-400">
-            {userProfile?.email && (
-              <span className="flex items-center gap-1">
-                <Mail className="w-3 h-3" /> {userProfile.email}
-              </span>
-            )}
-            {userProfile?.phone && (
-              <span className="flex items-center gap-1">
-                <Phone className="w-3 h-3" /> {userProfile.phone}
-              </span>
-            )}
-          </div>
-          {onOpenQR && (
-            <div className="flex items-center justify-between p-3 bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-orange-500/5 dark:from-orange-500/15 dark:to-zinc-900 border border-orange-500/20 rounded-2xl">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-sm">
-                  <QrCode className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="font-bold text-xs block text-zinc-900 dark:text-white">Permanent Personal QR</span>
-                  <span className="text-[10px] text-zinc-500 dark:text-zinc-400">Scan to follow, connect, or earn</span>
-                </div>
-              </div>
-              <button
-                onClick={onOpenQR}
-                className="px-3 py-1.5 bg-orange-600 text-white rounded-xl text-xs font-bold shadow-sm shadow-orange-500/25 hover:bg-orange-500 transition active:scale-95"
-              >
-                Show QR
-              </button>
-            </div>
-          )}
-
-          {/* Android Counter Stats Bar */}
-          <div className="grid grid-cols-4 gap-2 pt-3 border-t border-zinc-100 dark:border-zinc-800/80 text-center">
-            <div className="p-2 bg-zinc-50 dark:bg-zinc-900 rounded-xl">
-              <span className="font-extrabold text-sm block text-zinc-900 dark:text-white">
-                {userProfile?.followersCount || 0}
-              </span>
-              <span className="text-[10px] text-zinc-400 font-medium">Followers</span>
-            </div>
-            <div className="p-2 bg-zinc-50 dark:bg-zinc-900 rounded-xl">
-              <span className="font-extrabold text-sm block text-zinc-900 dark:text-white">
-                {userProfile?.followingCount || 0}
-              </span>
-              <span className="text-[10px] text-zinc-400 font-medium">Following</span>
-            </div>
-            <div className="p-2 bg-zinc-50 dark:bg-zinc-900 rounded-xl">
-              <span className="font-extrabold text-sm block text-orange-600 dark:text-orange-400">
-                {userProfile?.loyaltyPoints || 0}
-              </span>
-              <span className="text-[10px] text-zinc-400 font-medium">Points</span>
-            </div>
-            <div className="p-2 bg-zinc-50 dark:bg-zinc-900 rounded-xl">
-              <span className="font-extrabold text-sm block text-amber-500 flex items-center justify-center gap-0.5">
-                <Flame className="w-3 h-3 fill-current" /> {userProfile?.streakDays || 1}d
-              </span>
-              <span className="text-[10px] text-zinc-400 font-medium">Streak</span>
-            </div>
-          </div>
+        <div className="sticky top-0 z-10 mt-4 bg-white">
+          <Tabs
+            id="profile"
+            value={activeTab}
+            onChange={setActiveTab}
+            tabs={[
+              { value: 'posts', label: `Posts ${userPosts.length}` },
+              { value: 'saved', label: `Saved ${savedPosts.length}` },
+              { value: 'communities', label: `Circles ${myJoinedCommunities.length}` },
+              { value: 'vouchers', label: `Perks ${rewardHistory.length}` },
+            ]}
+          />
         </div>
 
-        {/* Tab Row */}
-        <div className="flex border-b border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs font-semibold">
-          <button
-            onClick={() => setActiveTab('posts')}
-            className={`flex-1 py-3 text-center transition border-b-2 ${
-              activeTab === 'posts'
-                ? 'border-orange-500 text-orange-600 dark:text-orange-400 font-bold'
-                : 'border-transparent text-zinc-400'
-            }`}
-          >
-            Posts ({userPosts.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('saved')}
-            className={`flex-1 py-3 text-center transition border-b-2 ${
-              activeTab === 'saved'
-                ? 'border-orange-500 text-orange-600 dark:text-orange-400 font-bold'
-                : 'border-transparent text-zinc-400'
-            }`}
-          >
-            Saved ({savedPosts.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('communities')}
-            className={`flex-1 py-3 text-center transition border-b-2 ${
-              activeTab === 'communities'
-                ? 'border-orange-500 text-orange-600 dark:text-orange-400 font-bold'
-                : 'border-transparent text-zinc-400'
-            }`}
-          >
-            Circles ({myJoinedCommunities.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('vouchers')}
-            className={`flex-1 py-3 text-center transition border-b-2 ${
-              activeTab === 'vouchers'
-                ? 'border-orange-500 text-orange-600 dark:text-orange-400 font-bold'
-                : 'border-transparent text-zinc-400'
-            }`}
-          >
-            Perks ({rewardHistory.length})
-          </button>
-        </div>
+        <m.div key={activeTab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }} className="p-[3px]">
+          {activeTab === 'posts' &&
+            (userPosts.length === 0 ? (
+              <EmptyState icon={<ImageIcon />} title="No posts yet" text="Share your first business update." />
+            ) : (
+              <PostGrid posts={userPosts} onOpen={onOpenPost ? (p, r) => onOpenPost(p, 'posts', userPosts, r) : undefined} />
+            ))}
 
-        {/* Tab Content */}
-        <div className="p-4 space-y-3">
-          {activeTab === 'posts' && (
-            <div>
-              {userPosts.length === 0 ? (
-                <p className="text-center text-xs text-zinc-400 py-8">
-                  You haven't posted anything yet. Share your first business update!
-                </p>
-              ) : (
-                userPosts.map((p) => (
-                  <div
-                    key={p.id}
-                    className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl space-y-1.5 text-xs mb-2"
-                  >
-                    <span className="text-[10px] text-zinc-400">
-                      {new Date(p.createdAt).toLocaleDateString()}
-                    </span>
-                    <p className="text-zinc-800 dark:text-zinc-200">{p.content}</p>
-                    <div className="flex gap-3 text-[10px] text-zinc-400 pt-1">
-                      <span>❤️ {p.likesCount || 0}</span>
-                      <span>💬 {p.commentsCount || 0}</span>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {activeTab === 'saved' && (
-            <div>
-              {savedPosts.length === 0 ? (
-                <p className="text-center text-xs text-zinc-400 py-8">
-                  No bookmarked posts yet. Save posts from the feed to view here.
-                </p>
-              ) : (
-                savedPosts.map((p) => (
-                  <div
-                    key={p.id}
-                    className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl space-y-1.5 text-xs mb-2"
-                  >
-                    <div className="flex justify-between items-center">
-                      <span className="font-bold text-zinc-900 dark:text-white">{p.authorName}</span>
-                      <span className="text-[10px] text-zinc-400 font-mono">@{p.authorUsername}</span>
-                    </div>
-                    <p className="text-zinc-800 dark:text-zinc-200">{p.content}</p>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
+          {activeTab === 'saved' &&
+            (savedPosts.length === 0 ? (
+              <EmptyState icon={<Bookmark />} title="Nothing saved yet" text="Tap the bookmark on any post to keep it here." />
+            ) : (
+              <PostGrid posts={savedPosts} onOpen={onOpenPost ? (p, r) => onOpenPost(p, 'saved', savedPosts, r) : undefined} />
+            ))}
 
           {activeTab === 'communities' && (
-            <div className="space-y-2">
+            <div className="space-y-2 p-3">
               {myJoinedCommunities.length === 0 ? (
-                <p className="text-center text-xs text-zinc-400 py-8">
-                  You haven't joined any circles yet.
-                </p>
+                <EmptyState icon={<Users />} title="No circles yet" text="Join a community from Explore to see it here." />
               ) : (
-                myJoinedCommunities.map((c) => (
-                  <div
-                    key={c.id}
-                    onClick={() => onCommunityClick(c.id)}
-                    className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between text-xs cursor-pointer hover:border-orange-500"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-orange-500 text-white flex items-center justify-center font-bold">
-                        {c.name.charAt(0)}
+                myJoinedCommunities.map((c, i) => (
+                  <StaggerItem key={c.id} index={i}>
+                    <button type="button" onClick={() => onCommunityClick(c.id)} className="press-soft flex w-full items-center gap-3 rounded-card bg-surface p-3 text-left">
+                      <Avatar src={c.logoUrl} name={c.name} size={44} rounded="tile" />
+                      <div className="min-w-0 flex-1">
+                        <h4 className="flex items-center gap-1 text-sm font-semibold text-ink">
+                          <span className="truncate">{c.name}</span>
+                          {c.verified && <VerifiedTick size={14} />}
+                          {c.type === 'private' && <Lock className="h-3 w-3 shrink-0 text-muted" />}
+                        </h4>
+                        <div className="mt-0.5 flex items-center gap-1.5">
+                          <span className="truncate text-xs text-muted">@{c.handle}</span>
+                          <MedalBadge medal={medalByCommunity.get(c.id)} small />
+                        </div>
                       </div>
-                      <div>
-                        <h4 className="font-bold text-zinc-900 dark:text-white">{c.name}</h4>
-                        <p className="text-[10px] text-zinc-400">@{c.handle}</p>
-                      </div>
-                    </div>
-                    <span className="text-xs text-orange-500 font-bold">View</span>
-                  </div>
+                      <ChevronRight className="h-5 w-5 shrink-0 text-subtle" />
+                    </button>
+                  </StaggerItem>
                 ))
               )}
             </div>
           )}
 
           {activeTab === 'vouchers' && (
-            <div className="space-y-2">
+            <div className="space-y-2 p-3">
               {rewardHistory.length === 0 ? (
-                <p className="text-center text-xs text-zinc-400 py-8">No redeemed perks yet.</p>
+                <EmptyState icon={<Gift />} title="No perks redeemed yet" text="Earn points in your circles and redeem perks from Rewards." />
               ) : (
-                rewardHistory.map((h) => (
-                  <div
-                    key={h.id}
-                    className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl flex items-center justify-between text-xs"
-                  >
-                    <div>
-                      <h4 className="font-bold text-zinc-900 dark:text-white">{h.rewardTitle}</h4>
-                      <p className="text-[10px] text-zinc-400">
-                        {new Date(h.redeemedAt).toLocaleDateString()}
-                      </p>
+                rewardHistory.map((h, i) => (
+                  <StaggerItem key={h.id} index={i} className="flex items-center gap-3 rounded-card bg-surface p-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"><Gift className="h-5 w-5" /></span>
+                    <div className="min-w-0 flex-1">
+                      <h4 className="truncate text-sm font-semibold text-ink">{h.rewardTitle}</h4>
+                      <p className="text-xs text-muted">{new Date(h.redeemedAt).toLocaleDateString()}</p>
                     </div>
-                    <span className="font-bold text-emerald-600 dark:text-emerald-400">Active</span>
-                  </div>
+                    <span className="rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success">Active</span>
+                  </StaggerItem>
                 ))
               )}
             </div>
           )}
-        </div>
+        </m.div>
       </div>
     </div>
   );

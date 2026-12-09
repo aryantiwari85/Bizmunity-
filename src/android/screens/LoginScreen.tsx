@@ -1,15 +1,71 @@
-import React, { useState } from 'react';
-import { Mail, Lock, Phone, Loader2, AlertCircle, CheckCircle, ArrowRight } from 'lucide-react';
-import { signInWithGoogle, loginWithEmail, resetPassword } from '../../firebase/authService';
+import React, { useRef, useState } from 'react';
+import { AnimatePresence, m } from 'motion/react';
+import { Lock, Loader2, AlertCircle, CheckCircle2, User as UserIcon } from 'lucide-react';
+import { Button, Input, StaggerItem, EASE } from '../ds';
+import { signInWithGoogle } from '../../firebase/authService';
+import { loginWithIdentifier, sendResetForIdentifier } from '../../firebase/accountService';
+import { friendlyAuthError, maskEmail } from '../../utils/authValidation';
 import { useAuth } from '../../context/AuthContext';
 import { BizmunityLogo } from '../../components/BizmunityLogo';
 
 interface LoginScreenProps {
   onSuccess: (isNewUser?: boolean) => void;
   onGoToRegister: () => void;
-  onGoToPhone: () => void;
+  onGoToPhone?: () => void;
   onExploreGuest?: () => void;
 }
+
+
+/** Google "G" mark (brand colours, unchanged artwork). */
+export const GoogleIcon: React.FC<{ className?: string }> = ({ className = 'h-5 w-5' }) => (
+  <svg className={`${className} shrink-0`} viewBox="0 0 24 24" aria-hidden="true">
+    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+  </svg>
+);
+
+/** Error / info banner for the auth screens (slides in, keeps role + testid). */
+export const AuthNotice: React.FC<{ kind: 'error' | 'info'; testId: string; children: React.ReactNode }> = ({ kind, testId, children }) => (
+  <m.div
+    role={kind === 'error' ? 'alert' : 'status'}
+    data-testid={testId}
+    initial={{ opacity: 0, y: -6 }}
+    animate={{ opacity: 1, y: 0 }}
+    exit={{ opacity: 0, transition: { duration: 0.12 } }}
+    transition={{ duration: 0.2, ease: EASE }}
+    className={`mb-4 flex items-start gap-2.5 rounded-2xl px-4 py-3 text-[13px] font-medium leading-snug ${kind === 'error' ? 'bg-[#fdecec] text-error' : 'bg-[#e9f7ef] text-success'}`}
+  >
+    {kind === 'error' ? <AlertCircle className="mt-px h-[18px] w-[18px] shrink-0" /> : <CheckCircle2 className="mt-px h-[18px] w-[18px] shrink-0" />}
+    <span>{children}</span>
+  </m.div>
+);
+
+/** "or" divider between the email form and Google. */
+export const OrDivider: React.FC<{ label?: string }> = ({ label = 'or' }) => (
+  <div className="flex items-center gap-3 py-5" aria-hidden="true">
+    <span className="h-px flex-1 bg-divider" />
+    <span className="text-xs font-medium text-subtle">{label}</span>
+    <span className="h-px flex-1 bg-divider" />
+  </div>
+);
+
+/** Outlined Google button used on Login and Create account. */
+export const GoogleButton: React.FC<{ onClick: () => void; disabled?: boolean; loading?: boolean }> = ({ onClick, disabled, loading }) => (
+  <Button variant="outline" size="lg" full onClick={onClick} disabled={disabled} loading={loading} icon={<GoogleIcon />} className="!gap-3 !text-[15px]">
+    <span>Continue with Google</span>
+  </Button>
+);
+
+/** The ds Input draws its own focus ring; drop the global focus-visible outline inside it. */
+export const NO_RING: React.CSSProperties = { outline: 'none' };
+
+/** Keeps the focused field visible above the on-screen keyboard (WebView resizes on adjustResize). */
+export const keepFieldVisible = (e: React.FocusEvent<HTMLElement>) => {
+  const el = e.currentTarget;
+  window.setTimeout(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 300);
+};
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onSuccess,
@@ -18,264 +74,189 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onExploreGuest,
 }) => {
   const { setIsNewGoogleUser, setPendingGoogleUser } = useAuth();
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<'' | 'login' | 'google' | 'reset'>('');
+  const busyRef = useRef(false); // blocks double taps before React re-renders
   const [errorMsg, setErrorMsg] = useState('');
-  const [resetMode, setResetMode] = useState(false);
-  const [resetSuccess, setResetSuccess] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
 
-  // 1. Google Sign In
-  const handleGoogleSignIn = async () => {
+  const run = async (kind: 'login' | 'google' | 'reset', fn: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(kind);
     setErrorMsg('');
-    setLoading(true);
+    setInfoMsg('');
     try {
-      const { user, profile, isNewUser } = await signInWithGoogle();
-      if (isNewUser || !profile?.username) {
-        setIsNewGoogleUser(true);
-        setPendingGoogleUser(user);
-        onSuccess(true); // new user flag
-      } else {
-        onSuccess(false);
-      }
-    } catch (err: any) {
-      console.error(err);
-      setErrorMsg(err.message || 'Google sign-in failed. Please try again.');
+      await fn();
     } finally {
-      setLoading(false);
+      busyRef.current = false;
+      setBusy('');
     }
   };
 
-  // 2. Email Login
-  const handleEmailLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!email || !password) return;
-
-    setErrorMsg('');
-    setLoading(true);
-    try {
-      const profile = await loginWithEmail(email, password);
-      if (!profile?.username) {
-        onSuccess(true); // needs username setup
-      } else {
-        onSuccess(false);
+  // 1. Google Sign In (unchanged sign-in method: native picker in the APK, popup on the web)
+  const handleGoogleSignIn = () =>
+    run('google', async () => {
+      try {
+        const { user, profile, isNewUser } = await signInWithGoogle();
+        if (isNewUser || !profile?.username) {
+          setIsNewGoogleUser(true);
+          setPendingGoogleUser(user);
+          onSuccess(true); // new user flag
+        } else {
+          onSuccess(false);
+        }
+      } catch (err: any) {
+        console.error(err);
+        setErrorMsg(friendlyAuthError(err, 'google'));
       }
-    } catch (err: any) {
-      console.error(err);
-      setErrorMsg(err.message || 'Invalid email or password.');
-    } finally {
-      setLoading(false);
-    }
-  };
+    });
 
-  // 3. Password Reset
-  const handlePasswordReset = async (e: React.FormEvent) => {
+  // 2. Email or username + password
+  const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email) {
-      setErrorMsg('Please enter your email to receive recovery instructions.');
+    if (!identifier.trim()) {
+      setErrorMsg('Enter your email or username');
       return;
     }
-
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      await resetPassword(email);
-      setResetSuccess(`Password reset instructions sent to ${email}`);
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to send password reset email.');
-    } finally {
-      setLoading(false);
+    if (!password) {
+      setErrorMsg('Enter your password');
+      return;
     }
+    return run('login', async () => {
+      try {
+        await loginWithIdentifier(identifier, password);
+        // Routing (home / resume onboarding / old-account prompt) happens in AndroidApp
+        // from the profile; onSuccess just leaves the login screen.
+        onSuccess(false);
+      } catch (err: any) {
+        const ctx = err?.via === 'username' || !identifier.includes('@') ? 'username-login' : 'email-login';
+        setErrorMsg(err?.code?.startsWith('username/') ? err.message : friendlyAuthError(err, ctx));
+      }
+    });
   };
 
+  // 3. Forgot password (uses the email found for a username when a username was typed)
+  const handleForgot = () => {
+    if (!identifier.trim()) {
+      setErrorMsg('Enter your email or username above, then tap “Forgot password?”');
+      return;
+    }
+    return run('reset', async () => {
+      try {
+        const { email, via } = await sendResetForIdentifier(identifier);
+        setInfoMsg(`Password reset email sent to ${via === 'username' ? maskEmail(email) : email}. Check your inbox and spam folder.`);
+      } catch (err: any) {
+        setErrorMsg(err?.code?.startsWith('username/') ? err.message : friendlyAuthError(err, 'reset'));
+      }
+    });
+  };
+
+  const disabled = busy !== '';
+
   return (
-    <div className="flex-1 bg-white dark:bg-zinc-950 flex flex-col justify-between p-6 text-zinc-900 dark:text-white overflow-y-auto">
+    <div className="flex flex-1 flex-col overflow-y-auto bg-white px-6 pb-8 pt-8 text-ink" data-testid="login-screen" style={{ paddingBottom: 'calc(var(--sab) + 24px)' }}>
       <div>
-        {/* Official Bizmunity Header & Logo */}
-        <div className="flex flex-col items-center text-center pt-2 mb-6">
-          <BizmunityLogo size="lg" className="mb-3" />
-          <h1 className="text-2xl font-black tracking-tight text-zinc-900 dark:text-white">
-            {resetMode ? 'Reset Password' : 'Welcome to Bizmunity'}
-          </h1>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-xs">
-            {resetMode
-              ? 'Enter your registered email address to receive password reset link.'
-              : 'Business & Creator Network where founders, creators, and communities connect.'}
-          </p>
-        </div>
+        {/* Logo + title */}
+        <StaggerItem index={0} className="mb-8 flex flex-col items-center text-center">
+          <BizmunityLogo size="lg" tone="light" className="mb-6" />
+          <h1 className="text-display font-bold leading-tight tracking-tight text-navy">Welcome back</h1>
+          <p className="mt-1.5 max-w-[290px] text-[15px] leading-snug text-muted">Log in to connect with founders, creators and communities.</p>
+        </StaggerItem>
 
-        {errorMsg && (
-          <div className="p-3 mb-4 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 text-xs flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        {resetSuccess && (
-          <div className="p-3 mb-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-emerald-600 dark:text-emerald-400 text-xs flex items-start gap-2">
-            <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{resetSuccess}</span>
-          </div>
-        )}
-
-        {/* Primary Social & Phone Buttons */}
-        {!resetMode && (
-          <div className="space-y-2.5 mb-5">
-            {/* Continue with Google */}
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={loading}
-              className="w-full py-3 px-4 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-850 text-zinc-800 dark:text-zinc-200 font-semibold rounded-2xl shadow-sm transition flex items-center justify-center gap-3 text-xs"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                />
-              </svg>
-              <span>Continue with Google</span>
-            </button>
-
-            {/* Continue with Phone Number */}
-            <button
-              type="button"
-              onClick={onGoToPhone}
-              disabled={loading}
-              className="w-full py-3 px-4 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-50 dark:hover:bg-zinc-850 text-zinc-800 dark:text-zinc-200 font-semibold rounded-2xl shadow-sm transition flex items-center justify-center gap-2.5 text-xs"
-            >
-              <Phone className="w-4 h-4 text-orange-500 shrink-0" />
-              <span>Continue with Phone Number</span>
-            </button>
-
-            {/* Divider */}
-            <div className="relative flex py-2 items-center">
-              <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
-              <span className="flex-shrink mx-3 text-[11px] font-bold uppercase tracking-widest text-zinc-400">
-                OR
-              </span>
-              <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800"></div>
-            </div>
-          </div>
-        )}
-
-        {/* Email Login Form */}
-        <form onSubmit={resetMode ? handlePasswordReset : handleEmailLogin} className="space-y-3.5">
-          <div>
-            <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-              Email Address
-            </label>
-            <div className="relative">
-              <Mail className="absolute left-3.5 top-3 w-4 h-4 text-zinc-400" />
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@company.com"
-                className="w-full pl-10 pr-3 py-2.5 text-xs rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500"
-              />
-            </div>
-          </div>
-
-          {!resetMode && (
-            <div>
-              <div className="flex justify-between items-center mb-1">
-                <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                  Password
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResetMode(true);
-                    setErrorMsg('');
-                    setResetSuccess('');
-                  }}
-                  className="text-xs text-orange-600 dark:text-orange-400 font-medium hover:underline"
-                >
-                  Forgot Password?
-                </button>
-              </div>
-              <div className="relative">
-                <Lock className="absolute left-3.5 top-3 w-4 h-4 text-zinc-400" />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full pl-10 pr-3 py-2.5 text-xs rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900 text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-orange-500"
-                />
-              </div>
-            </div>
+        <AnimatePresence initial={false}>
+          {errorMsg && (
+            <AuthNotice key="err" kind="error" testId="login-error">
+              {errorMsg}
+            </AuthNotice>
           )}
+          {infoMsg && (
+            <AuthNotice key="info" kind="info" testId="login-info">
+              {infoMsg}
+            </AuthNotice>
+          )}
+        </AnimatePresence>
 
-          {/* Submit Action Button */}
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white font-bold rounded-2xl shadow-md shadow-orange-500/25 disabled:opacity-50 transition flex items-center justify-center gap-2 text-xs mt-2"
-          >
-            {loading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : resetMode ? (
-              'Send Reset Instructions'
-            ) : (
-              'Login'
-            )}
-          </button>
+        {/* Email or username + password */}
+        <form onSubmit={handleLogin} className="space-y-4" noValidate>
+          <StaggerItem index={1}>
+            <Input
+              style={NO_RING}
+              id="login-identifier"
+              label="Email or username"
+              icon={<UserIcon />}
+              name="username"
+              type="text"
+              inputMode="email"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              onFocus={keepFieldVisible}
+              placeholder="name@company.com or username"
+              error={!!errorMsg && !identifier.trim()}
+            />
+          </StaggerItem>
+
+          <StaggerItem index={2}>
+            <Input
+              style={NO_RING}
+              id="login-password"
+              label="Password"
+              icon={<Lock />}
+              reveal
+              name="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onFocus={keepFieldVisible}
+              placeholder="••••••••"
+              error={!!errorMsg && !!identifier.trim() && (!password || /password|credential/i.test(errorMsg))}
+            />
+            <div className="mt-1 flex justify-end">
+              <button
+                type="button"
+                onClick={handleForgot}
+                disabled={disabled}
+                className="-mr-2 inline-flex min-h-10 items-center gap-1.5 rounded-full px-2 text-sm font-semibold text-accent disabled:opacity-50"
+              >
+                {busy === 'reset' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Forgot password?
+              </button>
+            </div>
+          </StaggerItem>
+
+          <StaggerItem index={3}>
+            <Button type="submit" size="lg" full arrow haptics disabled={disabled && busy !== 'login'} loading={busy === 'login'} className="mt-1 !text-[15px]">
+              Log in
+            </Button>
+          </StaggerItem>
         </form>
 
-        {resetMode && (
-          <button
-            type="button"
-            onClick={() => {
-              setResetMode(false);
-              setErrorMsg('');
-              setResetSuccess('');
-            }}
-            className="w-full mt-3 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white text-center font-medium"
-          >
-            Back to Login
-          </button>
-        )}
+        <StaggerItem index={4}>
+          <OrDivider />
+          {/* Continue with Google (existing behaviour) */}
+          <GoogleButton onClick={handleGoogleSignIn} disabled={disabled && busy !== 'google'} loading={busy === 'google'} />
+        </StaggerItem>
       </div>
 
-      {/* Bottom Sign Up Link & Guest Mode */}
-      <div className="pt-5 border-t border-zinc-100 dark:border-zinc-900 text-center text-xs space-y-2">
+      {/* Bottom: create account & guest mode */}
+      <StaggerItem index={5} className="mt-auto space-y-1 pt-8 text-center text-sm">
         <div>
-          <span className="text-zinc-500 dark:text-zinc-400">Don't have an account? </span>
-          <button
-            onClick={onGoToRegister}
-            className="text-orange-600 dark:text-orange-400 font-bold hover:underline"
-          >
-            Create Account
+          <span className="text-muted">Don't have an account? </span>
+          <button type="button" onClick={onGoToRegister} disabled={disabled} className="min-h-10 font-semibold text-navy">
+            Create new account
           </button>
         </div>
         {onExploreGuest && (
-          <div>
-            <button
-              type="button"
-              onClick={onExploreGuest}
-              className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 text-[11px] font-medium"
-            >
-              Explore feed as guest →
-            </button>
-          </div>
+          <button type="button" onClick={onExploreGuest} className="min-h-10 px-3 text-[13px] font-medium text-subtle">
+            Explore feed as guest →
+          </button>
         )}
-      </div>
+      </StaggerItem>
     </div>
   );
 };

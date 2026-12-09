@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
-import { Users, Plus, Shield, ArrowRight, Sparkles } from 'lucide-react';
+import { m } from 'motion/react';
+import { Users, Plus, Lock, Check } from 'lucide-react';
 import { Community } from '../../types/bizmunity';
 import { useAuth } from '../../context/AuthContext';
 import { joinCommunity, leaveCommunity } from '../../firebase/firestoreService';
+import { Avatar, Chip, ChipRail, SegmentedControl, EmptyState, StaggerItem, VerifiedTick, plural, toast, SPRING } from '../ds';
+import { NestedSubCommunities, useMySubCommunities } from './subcommunities/NestedSubCommunities';
 
 interface CommunitiesScreenProps {
   communities: Community[];
@@ -30,6 +33,8 @@ export const CommunitiesScreen: React.FC<CommunitiesScreenProps> = ({
   onOpenAuth,
 }) => {
   const { currentUser } = useAuth();
+  // v3.5.0: my sub-communities, shown nested under their parent community
+  const subsByParent = useMySubCommunities(currentUser?.uid);
   const [activeTab, setActiveTab] = useState<'all' | 'joined'>('all');
   const [selectedCat, setSelectedCat] = useState('All');
 
@@ -47,133 +52,94 @@ export const CommunitiesScreen: React.FC<CommunitiesScreenProps> = ({
       onOpenAuth();
       return;
     }
-    if (joinedSet.has(c.id)) {
-      await leaveCommunity(c.id);
-    } else {
-      await joinCommunity(c.id, c.name);
+    try {
+      if (joinedSet.has(c.id)) {
+        await leaveCommunity(c.id);
+      } else {
+        await joinCommunity(c.id, c.name);
+      }
+    } catch (err: any) {
+      toast(err?.message || 'Could not update membership.', 'error');
     }
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-zinc-50 dark:bg-zinc-950 overflow-hidden relative">
-      {/* Top Bar */}
-      <div className="p-4 bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800/80 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-black text-zinc-900 dark:text-white flex items-center gap-2">
-            <Users className="w-5 h-5 text-orange-500" />
-            Circles & Communities
-          </h2>
-
-          <div className="flex bg-zinc-100 dark:bg-zinc-900 p-1 rounded-xl text-xs font-semibold">
-            <button
-              onClick={() => setActiveTab('all')}
-              className={`px-3 py-1 rounded-lg transition ${
-                activeTab === 'all'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm'
-                  : 'text-zinc-500'
-              }`}
-            >
-              Discover
-            </button>
-            <button
-              onClick={() => setActiveTab('joined')}
-              className={`px-3 py-1 rounded-lg transition ${
-                activeTab === 'joined'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-white shadow-sm'
-                  : 'text-zinc-500'
-              }`}
-            >
-              Joined ({joinedCommunityIds.length})
-            </button>
-          </div>
+    <div className="relative flex flex-1 flex-col overflow-hidden bg-white" data-testid="communities-screen">
+      <div className="space-y-3 px-4 pb-2 pt-3">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-display font-bold text-ink">Communities</h2>
         </div>
-
-        {/* Category horizontal scroll */}
-        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none text-xs font-semibold py-0.5">
-          {CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => setSelectedCat(cat)}
-              className={`px-3 py-1 rounded-full whitespace-nowrap transition ${
-                selectedCat === cat
-                  ? 'bg-orange-600 text-white shadow-sm'
-                  : 'bg-zinc-100 dark:bg-zinc-850 text-zinc-600 dark:text-zinc-400'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          id="communities"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { value: 'all', label: 'Discover' },
+            { value: 'joined', label: `Joined (${joinedCommunityIds.length})` },
+          ]}
+        />
       </div>
+      <div className="px-4"><ChipRail className="pb-2">
+        {CATEGORIES.map((cat) => (
+          <Chip key={cat} active={selectedCat === cat} onClick={() => setSelectedCat(cat)}>
+            {cat}
+          </Chip>
+        ))}
+      </ChipRail></div>
 
-      {/* Main List */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 pb-24">
+      <div className="flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-4 pt-2 pb-nav">
         {filtered.length === 0 ? (
-          <div className="p-8 text-center text-xs text-zinc-400 space-y-2">
-            <Users className="w-10 h-10 text-orange-500/60 mx-auto" />
-            <p className="font-bold text-zinc-700 dark:text-zinc-300">
-              {activeTab === 'joined'
-                ? "You haven't joined any circles yet"
-                : 'No communities in this category'}
-            </p>
-            <p className="text-[11px]">
-              Explore communities or create a private/public circle for your brand!
-            </p>
-          </div>
+          <EmptyState
+            icon={<Users />}
+            title={activeTab === 'joined' ? "You haven't joined any circles yet" : 'No communities in this category'}
+            text="Explore communities or create a private or public circle for your brand."
+          />
         ) : (
-          filtered.map((comm) => {
+          filtered.map((comm, i) => {
             const isMember = joinedSet.has(comm.id);
             return (
-              <div
-                key={comm.id}
-                onClick={() => onSelectCommunity(comm)}
-                className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 flex items-center justify-between cursor-pointer hover:border-orange-500 transition shadow-sm"
-              >
-                <div className="flex items-center gap-3 overflow-hidden pr-2">
-                  <div className="w-12 h-12 rounded-2xl bg-orange-500 text-white flex items-center justify-center font-bold text-base shrink-0 overflow-hidden shadow-sm">
-                    {comm.logoUrl ? (
-                      <img src={comm.logoUrl} alt={comm.name} className="w-full h-full object-cover" />
-                    ) : (
-                      comm.name.charAt(0)
-                    )}
-                  </div>
-                  <div className="truncate">
-                    <h3 className="font-bold text-xs text-zinc-900 dark:text-white truncate">
-                      {comm.name}
+              <StaggerItem key={comm.id} index={i}>
+                <div role="button" tabIndex={0} onClick={() => onSelectCommunity(comm)} className="press-soft flex cursor-pointer items-center gap-3 rounded-card bg-surface p-3">
+                  <Avatar src={comm.logoUrl} name={comm.name} size={56} rounded="tile" />
+                  <div className="min-w-0 flex-1">
+                    <h3 className="flex items-center gap-1 text-[15px] font-semibold text-ink">
+                      <span className="truncate">{comm.name}</span>
+                      {comm.verified && <VerifiedTick size={15} />}
+                      {comm.type === 'private' && <Lock className="h-3.5 w-3.5 shrink-0 text-muted" aria-label="Private" />}
                     </h3>
-                    <p className="text-[10px] text-zinc-400 font-mono">@{comm.handle} · {comm.category}</p>
-                    <p className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                      {comm.description || 'Verified Bizmunity Community'}
-                    </p>
+                    <p className="truncate text-xs text-muted">@{comm.handle} · {comm.category}</p>
+                    <p className="truncate text-xs text-muted">{plural(comm.memberCount || 1, 'member')}</p>
                   </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
                   <button
+                    type="button"
                     onClick={(e) => handleToggleJoin(e, comm)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition shadow-sm ${
-                      isMember
-                        ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
-                        : 'bg-orange-600 hover:bg-orange-700 text-white'
-                    }`}
+                    aria-pressed={isMember}
+                    className={`h-10 shrink-0 rounded-full px-5 text-sm font-semibold transition-colors duration-200 ${isMember ? 'border border-divider bg-white text-ink' : 'bg-navy text-white'}`}
                   >
-                    {isMember ? 'Joined' : 'Join'}
+                    <m.span key={isMember ? 'j' : 'n'} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex items-center gap-1">
+                      {isMember ? (<><Check className="h-4 w-4" />Joined</>) : 'Join'}
+                    </m.span>
                   </button>
                 </div>
-              </div>
+                <NestedSubCommunities parentId={comm.id} parentLogo={comm.logoUrl} subs={subsByParent[comm.id]} />
+              </StaggerItem>
             );
           })
         )}
       </div>
 
-      {/* Floating Action Button to Create Community */}
-      <button
+      <m.button
+        type="button"
+        initial={{ scale: 0.6, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        transition={SPRING}
         onClick={currentUser ? onOpenCreateCommunity : onOpenAuth}
-        className="absolute bottom-4 right-4 w-13 h-13 rounded-2xl bg-gradient-to-tr from-amber-500 via-orange-500 to-rose-600 text-white flex items-center justify-center shadow-xl shadow-orange-500/35 hover:scale-105 active:scale-95 transition-transform z-30"
+        className="absolute right-4 z-30 flex h-14 w-14 items-center justify-center rounded-full bg-navy text-white shadow-float"
+        style={{ bottom: 'calc(var(--nav-space) + 8px)' }}
         aria-label="Create Community"
       >
-        <Plus className="w-6 h-6 stroke-[2.5]" />
-      </button>
+        <Plus className="h-6 w-6" />
+      </m.button>
     </div>
   );
 };

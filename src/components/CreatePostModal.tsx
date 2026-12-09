@@ -112,7 +112,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       await createPost(
         content,
         postType,
-        allMedia,
+        allMedia.filter((u) => !/\.(mp4|webm|mov)(\?|$)|youtu/i.test(u)).slice(0, 5).map((url) => ({ url })),
         selectedCommunityId || undefined,
         selectedComm?.name || undefined,
         extra

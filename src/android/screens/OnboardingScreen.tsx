@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
-import { Users, Megaphone, Award, ArrowRight, Check } from 'lucide-react';
+import { AnimatePresence, m } from 'motion/react';
+import { Users, Megaphone, Award, Check, Sparkles, Store, Gift } from 'lucide-react';
+import { Button, EASE } from '../ds';
+import { BizmunityLogo } from '../../components/BizmunityLogo';
 
 interface OnboardingScreenProps {
   onComplete: () => void;
@@ -8,6 +11,7 @@ interface OnboardingScreenProps {
 const SLIDES = [
   {
     icon: Users,
+    badge: Store,
     gradient: 'from-amber-500 to-orange-600',
     title: 'Founder & Business Communities',
     description:
@@ -15,6 +19,7 @@ const SLIDES = [
   },
   {
     icon: Megaphone,
+    badge: Sparkles,
     gradient: 'from-orange-500 to-rose-600',
     title: 'Real-time Feed & Announcements',
     description:
@@ -22,6 +27,7 @@ const SLIDES = [
   },
   {
     icon: Award,
+    badge: Gift,
     gradient: 'from-rose-500 to-purple-600',
     title: 'Loyalty Rewards & Streaks',
     description:
@@ -31,77 +37,115 @@ const SLIDES = [
 
 export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onComplete }) => {
   const [currentSlide, setCurrentSlide] = useState(0);
+  const [dir, setDir] = useState(1);
 
   const handleNext = () => {
     if (currentSlide < SLIDES.length - 1) {
+      setDir(1);
       setCurrentSlide(currentSlide + 1);
     } else {
       onComplete();
     }
   };
 
+  // swipe back (UI only: just shows the previous slide)
+  const handlePrev = () => {
+    if (currentSlide > 0) {
+      setDir(-1);
+      setCurrentSlide(currentSlide - 1);
+    }
+  };
+
   const slide = SLIDES[currentSlide];
   const Icon = slide.icon;
+  const Badge = slide.badge;
+  const last = currentSlide === SLIDES.length - 1;
 
   return (
-    <div className="flex-1 bg-white dark:bg-zinc-950 flex flex-col justify-between p-6 text-zinc-900 dark:text-white select-none">
-      {/* Top Bar with Skip */}
-      <div className="flex justify-end pt-1">
-        <button
-          onClick={onComplete}
-          className="text-xs font-semibold text-zinc-500 hover:text-zinc-900 dark:hover:text-white px-3 py-1 rounded-full transition"
-        >
+    <div className="flex flex-1 select-none flex-col overflow-hidden bg-white px-6 pt-4 text-ink" data-testid="onboarding" style={{ paddingBottom: 'calc(var(--sab) + 24px)' }}>
+      {/* Top bar: logo + Skip */}
+      <div className="flex items-center justify-between">
+        <BizmunityLogo size="sm" tone="light" />
+        <button onClick={onComplete} className="min-h-11 rounded-full px-4 text-sm font-semibold text-muted">
           Skip
         </button>
       </div>
 
-      {/* Main Slide Illustration & Content */}
-      <div className="flex flex-col items-center text-center px-4 my-auto">
-        <div
-          className={`w-24 h-24 rounded-3xl bg-gradient-to-tr ${slide.gradient} flex items-center justify-center text-white shadow-xl shadow-orange-500/20 mb-8 animate-in zoom-in-90 duration-300`}
-        >
-          <Icon className="w-12 h-12 stroke-[1.8]" />
-        </div>
+      {/* Slide */}
+      <div className="relative flex flex-1 items-center">
+        <AnimatePresence mode="wait" initial={false} custom={dir}>
+          <m.div
+            key={currentSlide}
+            custom={dir}
+            variants={{
+              enter: (d: number) => ({ opacity: 0, x: d > 0 ? 48 : -48 }),
+              center: { opacity: 1, x: 0, transition: { duration: 0.32, ease: EASE } },
+              exit: (d: number) => ({ opacity: 0, x: d > 0 ? -36 : 36, transition: { duration: 0.18, ease: EASE } }),
+            }}
+            initial="enter"
+            animate="center"
+            exit="exit"
+            drag="x"
+            dragConstraints={{ left: 0, right: 0 }}
+            dragElastic={0.25}
+            onDragEnd={(_, info) => {
+              if (info.offset.x < -60 || info.velocity.x < -400) handleNext();
+              else if (info.offset.x > 60 || info.velocity.x > 400) handlePrev();
+            }}
+            className="flex w-full touch-pan-y flex-col items-center text-center"
+          >
+            {/* Illustration: concentric discs + icon tile + floating badge */}
+            <div className="relative mb-10 flex h-60 w-60 items-center justify-center">
+              <m.span initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: 0.5, ease: EASE }} className="absolute inset-0 rounded-full bg-accent-soft" />
+              <m.span initial={{ scale: 0.7, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: 0.5, ease: EASE, delay: 0.06 }} className="absolute inset-9 rounded-full bg-white shadow-[0_10px_30px_rgb(11_27_63/0.08)]" />
+              <m.span
+                initial={{ scale: 0.6, opacity: 0, rotate: -8 }}
+                animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                transition={{ type: 'spring', stiffness: 380, damping: 20, delay: 0.12 }}
+                className="relative flex h-24 w-24 items-center justify-center rounded-[28px] bg-navy text-white shadow-float"
+              >
+                <Icon className="h-11 w-11" strokeWidth={1.8} />
+              </m.span>
+              <m.span
+                initial={{ scale: 0, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1, y: [0, -5, 0] }}
+                transition={{ scale: { type: 'spring', stiffness: 500, damping: 18, delay: 0.28 }, opacity: { delay: 0.28 }, y: { duration: 3, repeat: Infinity, ease: 'easeInOut', delay: 0.8 } }}
+                className="absolute right-6 top-10 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-white shadow-[0_8px_20px_rgb(255_122_0/0.35)]"
+              >
+                <Badge className="h-6 w-6" />
+              </m.span>
+            </div>
 
-        <h2 className="text-2xl font-black tracking-tight mb-3 text-zinc-900 dark:text-white">
-          {slide.title}
-        </h2>
-        <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed max-w-xs">
-          {slide.description}
-        </p>
+            <h2 className="mb-3 max-w-[320px] text-display font-bold leading-tight tracking-tight text-navy">{slide.title}</h2>
+            <p className="max-w-[310px] text-[15px] leading-relaxed text-muted">{slide.description}</p>
+          </m.div>
+        </AnimatePresence>
       </div>
 
-      {/* Bottom Controls: Dots & Action Button */}
-      <div className="space-y-6 pb-4">
-        {/* Dot Indicators */}
-        <div className="flex justify-center items-center gap-2">
+      {/* Bottom: dots + action */}
+      <div className="space-y-6">
+        <div className="flex items-center justify-center gap-1.5" aria-label={`Slide ${currentSlide + 1} of ${SLIDES.length}`}>
           {SLIDES.map((_, idx) => (
-            <div
-              key={idx}
-              className={`h-2 rounded-full transition-all duration-300 ${
-                idx === currentSlide
-                  ? 'w-6 bg-orange-500'
-                  : 'w-2 bg-zinc-300 dark:bg-zinc-800'
-              }`}
-            />
+            <span key={idx} className="flex h-2 w-6 justify-center" aria-hidden="true">
+              <m.span
+                className={`h-2 w-6 rounded-full ${idx === currentSlide ? 'bg-accent' : 'bg-surface-2'}`}
+                initial={false}
+                animate={{ scaleX: idx === currentSlide ? 1 : 1 / 3 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              />
+            </span>
           ))}
         </div>
 
-        {/* Android Material Action Button */}
-        <button
-          onClick={handleNext}
-          className="w-full py-3.5 px-6 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 hover:from-amber-600 hover:to-orange-700 text-white font-bold rounded-2xl shadow-lg shadow-orange-500/25 transition flex items-center justify-center gap-2 text-sm"
-        >
-          {currentSlide === SLIDES.length - 1 ? (
+        <Button size="lg" full onClick={handleNext} arrow={!last} className="!text-[15px]">
+          {last ? (
             <>
-              Get Started <Check className="w-4 h-4" />
+              Get Started <Check className="h-4 w-4" strokeWidth={2.6} />
             </>
           ) : (
-            <>
-              Next <ArrowRight className="w-4 h-4" />
-            </>
+            'Next'
           )}
-        </button>
+        </Button>
       </div>
     </div>
   );

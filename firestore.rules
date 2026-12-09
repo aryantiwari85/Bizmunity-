@@ -1,4 +1,7 @@
 rules_version = '2';
+// Bizmunity Firestore rules — v3 (privacy, invite-only communities, server-computed points,
+// moderation roles, direct messages). Anything that changes points, streaks, medals, membership,
+// roles or post counters is written only by Cloud Functions (Admin SDK bypasses these rules).
 service cloud.firestore {
   match /databases/{database}/documents {
     // Default deny all
@@ -6,247 +9,949 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
-
+    // ---------------- helpers ----------------
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function isOwner(userId) { return signedIn() && request.auth.uid == userId; }
     function isValidId(id) {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.]+$');
     }
+    function docPath(p) { return /databases/$(database)/documents/$(p); }
+    function incoming() { return request.resource.data; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
 
-    // 1. User Profiles
+    // users
+    function userData(uid) { return get(/databases/$(database)/documents/users/$(uid)).data; }
+    function isBusinessData(d) {
+      return d.get('accountType', 'personal') == 'business' || d.get('createdCommunitiesCount', 0) > 0;
+    }
+    function isPrivateUser(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid))
+        && userData(uid).get('isPrivate', false) == true
+        && !isBusinessData(userData(uid));
+    }
+    // a has blocked b
+    function hasBlocked(a, b) { return exists(/databases/$(database)/documents/users/$(a)/blocked/$(b)); }
+    function blockedEitherWay(other) { return hasBlocked(other, me()) || hasBlocked(me(), other); }
+    function followPath(f, t) { return /databases/$(database)/documents/followers/$(f + '_' + t); }
+    function isAcceptedFollower(f, t) {
+      return exists(followPath(f, t)) && get(followPath(f, t)).data.get('status', 'accepted') == 'accepted';
+    }
+    function canSeeConnections(uid) {
+      return !isPrivateUser(uid) || (signedIn() && (me() == uid || isAcceptedFollower(me(), uid)));
+    }
+
+    // communities
+    function comm(cid) { return get(/databases/$(database)/documents/communities/$(cid)).data; }
+    function commExists(cid) { return exists(/databases/$(database)/documents/communities/$(cid)); }
+    function isPrivateComm(cid) { return comm(cid).get('type', 'public') == 'private'; }
+    function isCommOwner(cid) { return signedIn() && comm(cid).ownerId == me(); }
+    function isCommManager(cid) { return signedIn() && me() in comm(cid).get('managerIds', []); }
+    function isCommAdmin(cid) { return isCommOwner(cid) || isCommManager(cid); }
+    function memberPath(cid, uid) { return /databases/$(database)/documents/communities/$(cid)/members/$(uid); }
+    function myMember(cid) { return get(memberPath(cid, me())).data; }
+    function isActiveMember(cid) {
+      return signedIn() && exists(memberPath(cid, me())) && myMember(cid).status in ['active', 'suspended'];
+    }
+    // banned, or suspended and the suspension hasn't ended yet
+    function writingBlocked(cid) {
+      return signedIn() && exists(memberPath(cid, me())) && (
+        myMember(cid).status == 'banned' ||
+        (myMember(cid).status == 'suspended' && myMember(cid).suspendedUntil > request.time)
+      );
+    }
+    // private community: active members only; public: anyone not banned/suspended (as before)
+    function canPostIn(cid) {
+      return commExists(cid) && !writingBlocked(cid) && (!isPrivateComm(cid) || isActiveMember(cid));
+    }
+    function expectedVisibility(cid) {
+      return isPrivateComm(cid) ? 'community' : (isPrivateUser(me()) ? 'followers' : 'public');
+    }
+    function thresholdsValid(d) {
+      return (!('silverThreshold' in d) && !('goldThreshold' in d)) || (
+        d.silverThreshold is int && d.goldThreshold is int &&
+        d.silverThreshold > 0 && d.goldThreshold > d.silverThreshold && d.goldThreshold <= 1000000000
+      );
+    }
+    function communityShapeValid(d) {
+      return d.get('type', 'public') in ['public', 'private']
+        && d.get('isHidden', false) is bool
+        && d.get('requireApproval', false) is bool
+        && thresholdsValid(d)
+        && (!('vipPerks' in d) || (d.vipPerks is list && d.vipPerks.size() <= 10))
+        && (!('engagementPoints' in d) || (
+          d.engagementPoints is map && d.engagementPoints.keys().hasOnly(['post', 'comment', 'join'])
+          && d.engagementPoints.get('post', 0) is int && d.engagementPoints.get('post', 0) >= 0 && d.engagementPoints.get('post', 0) <= 10000
+          && d.engagementPoints.get('comment', 0) is int && d.engagementPoints.get('comment', 0) >= 0 && d.engagementPoints.get('comment', 0) <= 10000
+          && d.engagementPoints.get('join', 0) is int && d.engagementPoints.get('join', 0) >= 0 && d.engagementPoints.get('join', 0) <= 10000))
+        && (!('checkInSettings' in d) || d.checkInSettings.get('streakType', 'daily') in ['daily', 'weekly', 'per-visit'])
+        // v3.5.0 sub-communities: counter (max 10) and the managers allowed to create them
+        && d.get('subCommunityCount', 0) is int && d.get('subCommunityCount', 0) >= 0 && d.get('subCommunityCount', 0) <= 10
+        && d.get('subCommunityCreatorIds', []) is list && d.get('subCommunityCreatorIds', []).size() <= 50;
+    }
+
+    // posts
+    function canReadPost(p) {
+      return p.get('visibility', 'public') == 'public'
+        || (signedIn() && p.authorId == me())
+        || (p.get('visibility', 'public') == 'followers' && signedIn() && isAcceptedFollower(me(), p.authorId))
+        || (p.get('visibility', 'public') == 'community' && isActiveMember(p.communityId));
+    }
+    // List queries: use direct field access. (map.get(key, default) on resource.data is NOT
+    // constrained by the query planner — verified in the emulator — so it would leak documents.)
+    // Legacy posts without a visibility field get visibility='public' from the migration script.
+    function canListPost(p) {
+      return p.visibility == 'public'
+        || (signedIn() && p.authorId == me())
+        || (p.visibility == 'followers' && signedIn() && isAcceptedFollowerStrict(me(), p.authorId))
+        || (p.visibility == 'community' && isActiveMember(p.communityId));
+    }
+    function isAcceptedFollowerStrict(f, t) {
+      return exists(followPath(f, t)) && get(followPath(f, t)).data.get('status', 'accepted') == 'accepted';
+    }
+    function validImage(im) {
+      return im is map && im.keys().hasAll(['url']) && im.keys().hasOnly(['url', 'thumbUrl', 'width', 'height', 'path', 'thumbPath'])
+        && im.url is string && im.url.size() > 0 && im.url.size() <= 400000
+        && (!('width' in im) || im.width is number) && (!('height' in im) || im.height is number);
+    }
+    function imagesValid(d) {
+      return !('images' in d) || (
+        d.images is list && d.images.size() >= 1 && d.images.size() <= 5
+        && validImage(d.images[0])
+        && (d.images.size() < 2 || validImage(d.images[1]))
+        && (d.images.size() < 3 || validImage(d.images[2]))
+        && (d.images.size() < 4 || validImage(d.images[3]))
+        && (d.images.size() < 5 || validImage(d.images[4]))
+      );
+    }
+    function postFieldsValid(d) {
+      return d.content is string && d.content.size() <= 5000
+        && d.type in ['text', 'image', 'video', 'announcement', 'offer', 'event']
+        && imagesValid(d)
+        && (!('mediaUrls' in d) || (d.mediaUrls is list && d.mediaUrls.size() <= 5))
+        // v3.5.0 Post Editor ratio box + community logo copy
+        && (!('aspectRatio' in d) || d.aspectRatio in ['4:5', '9:16', '16:9'])
+        && (!('width' in d) || (d.width is number && d.width >= 0 && d.width <= 4096))
+        && (!('height' in d) || (d.height is number && d.height >= 0 && d.height <= 4096))
+        && (!('communityLogoUrl' in d) || (d.communityLogoUrl is string && d.communityLogoUrl.size() <= 2048));
+    }
+
+    // chats
+    function chatData(chatId) { return get(/databases/$(database)/documents/chats/$(chatId)).data; }
+    function isChatParticipant(chatId) {
+      return signedIn() && exists(/databases/$(database)/documents/chats/$(chatId)) && me() in chatData(chatId).participants;
+    }
+    function otherOf(parts) { return parts[0] == me() ? parts[1] : parts[0]; }
+
+    // ---------------- 1. Users ----------------
+    // Writes: owner only (below). Reads: users/{uid} is the PUBLIC profile that the feed, search,
+    // follows and chat show to other signed-in members, so it stays readable by signed-in users
+    // (minus blocked). Personal details (DOB, gender) live in users/{uid}/private/account: owner only.
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn();
-      allow create: if isOwner(userId) && isValidId(userId);
-      allow update: if isOwner(userId) && isValidId(userId);
+      // Blocked users can't open the blocker's profile.
+      allow get: if signedIn() && isValidId(userId) && (me() == userId || !hasBlocked(userId, me()));
+      allow list: if signedIn();
+      allow create: if isOwner(userId) && isValidId(userId)
+        && !('accountType' in incoming())
+        && incoming().get('isPrivate', false) is bool
+        && incoming().get('loyaltyPoints', 0) is int && incoming().get('loyaltyPoints', 0) >= 0 && incoming().get('loyaltyPoints', 0) <= 100
+        && incoming().get('streakDays', 0) == 0
+        && incoming().get('followersCount', 0) == 0 && incoming().get('followingCount', 0) == 0
+        && incoming().get('joinedCommunitiesCount', 0) == 0 && incoming().get('createdCommunitiesCount', 0) == 0
+        && !('legacyPoints' in incoming());
+      allow update: if isOwner(userId) && isValidId(userId)
+        && !changed().hasAny(['loyaltyPoints', 'legacyPoints', 'streakDays', 'followersCount', 'followingCount',
+                              'joinedCommunitiesCount', 'createdCommunitiesCount', 'accountType', 'uid', 'id', 'createdAt'])
+        && incoming().get('isPrivate', false) is bool
+        // business accounts are always public
+        && (!changed().hasAny(['isPrivate']) || incoming().isPrivate == false || !isBusinessData(resource.data));
       allow delete: if false;
+
+      // v3.1 private account details (date of birth, gender): owner only, never public
+      match /private/{docId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && docId == 'account'
+          && incoming().keys().hasOnly(['dob', 'gender', 'updatedAt'])
+          && (!('dob' in incoming()) || (incoming().dob is string && incoming().dob.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+          && (!('gender' in incoming()) || incoming().gender in ['Male', 'Female', 'Other', 'Prefer not to say']);
+        allow delete: if false;
+      }
+
+      match /blocked/{otherId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(otherId) && otherId != userId
+          && incoming().keys().hasOnly(['uid', 'createdAt']) && incoming().uid == otherId;
+        allow delete: if isOwner(userId);
+        allow update: if false;
+      }
+      match /memberships/{communityId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+      match /fcmTokens/{token} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && token.size() <= 512
+          && incoming().keys().hasOnly(['platform', 'createdAt', 'updatedAt']);
+      }
     }
 
     match /profiles/{userId} {
-      allow get, list: if isSignedIn();
+      allow get, list: if signedIn();
       allow create, update: if isOwner(userId) && isValidId(userId);
       allow delete: if false;
     }
 
-    // 2. Unique Username Registry (prevents duplicate usernames)
+    // ---------------- 2. Usernames ----------------
+    // v3.1 usernames/{username} = { uid, email, createdAt } — the username -> email lookup used by
+    // "log in with username". Doc id is the lowercase username, so uniqueness is case-insensitive.
     match /usernames/{username} {
-      allow get: if isValidId(username);
+      // single-document read for anyone (needed before login); never list/enumerate
+      allow get: if isValidUsernameId(username);
       allow list: if false;
-      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid && isValidId(username);
-      allow update, delete: if false;
+      // create only for yourself, only if it doesn't exist yet (a write over an existing doc is an
+      // update, which is refused below), and the email must be your own signed-in email
+      allow create: if signedIn() && isValidUsernameId(username)
+        && incoming().uid == me()
+        && incoming().keys().hasOnly(['uid', 'email', 'createdAt'])
+        && (!('email' in incoming()) || isMyEmail(incoming().email));
+      // No client updates or deletes, with ONE exception: a username reserved by an older app
+      // version has no email yet; its owner may add their own email once so username login works.
+      allow update: if signedIn() && resource.data.uid == me()
+        && !('email' in resource.data)
+        && changed().hasOnly(['email'])
+        && isMyEmail(incoming().email);
+      allow delete: if false;
+
+      function isValidUsernameId(u) { return u is string && u.matches('^[a-z0-9._]{3,20}$'); }
+      function isMyEmail(e) {
+        return e is string && request.auth.token.email is string
+          && e.lower() == request.auth.token.email.lower();
+      }
     }
 
-    // 3. Communities & Businesses
+    // ---------------- 3. Communities ----------------
     match /communities/{communityId} {
+      // Name, logo, description and the lock badge are public even for private communities.
       allow get, list: if true;
-      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid && isValidId(communityId);
-      allow update: if isSignedIn() && isValidId(communityId) && (
-        resource.data.ownerId == request.auth.uid ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount', 'followerCount', 'postsCount', 'offersCount', 'rewardsCount', 'qrCode', 'updatedAt'])
+      allow create: if signedIn() && incoming().ownerId == me() && isValidId(communityId)
+        && communityShapeValid(incoming())
+        && incoming().get('managerIds', []) == []
+        && incoming().get('memberCount', 1) <= 1;
+      allow update: if signedIn() && isValidId(communityId) && (
+        (resource.data.ownerId == me()
+          && !changed().hasAny(['ownerId', 'memberCount', 'managerIds', 'postsCount', 'createdAt', 'subCommunityCount', 'lastSubCommunityId'])
+          && communityShapeValid(incoming()))
+        || changed().hasOnly(['followerCount', 'viewsCount', 'updatedAt'])
       );
-      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid && isValidId(communityId);
+      allow delete: if signedIn() && resource.data.ownerId == me() && isValidId(communityId);
+
+      match /members/{uid} {
+        // Members list: public communities -> signed-in users; private -> members only.
+        allow get, list: if signedIn() && (me() == uid || !isPrivateComm(communityId) || isActiveMember(communityId) || isCommOwner(communityId));
+        allow write: if false;
+        match /history/{entryId} {
+          allow read: if signedIn() && (me() == uid || isCommAdmin(communityId));
+          allow write: if false;
+        }
+      }
+      match /joinRequests/{uid} {
+        allow get, list: if signedIn() && (me() == uid || isCommAdmin(communityId));
+        allow write: if false;
+      }
+      match /moderationLog/{entryId} {
+        allow read: if isCommOwner(communityId);
+        allow write: if false;
+      }
+      match /bans/{uid} {
+        allow read: if isCommAdmin(communityId);
+        allow write: if false;
+      }
+    }
+
+    // Invite codes are only visible to that community's admins; redemption happens in a Cloud Function.
+    match /communityInvites/{inviteId} {
+      allow get, list: if signedIn() && isCommAdmin(resource.data.communityId);
+      allow write: if false;
+      match /uses/{uid} {
+        allow read, write: if false;
+      }
+    }
+
+    match /rateLimits/{uid} {
+      allow read, write: if false;
     }
 
     match /businesses/{businessId} {
       allow get, list: if true;
-      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid && isValidId(businessId);
-      allow update: if isSignedIn() && resource.data.ownerId == request.auth.uid && isValidId(businessId);
-      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid && isValidId(businessId);
+      allow create: if signedIn() && incoming().ownerId == me() && isValidId(businessId);
+      allow update: if signedIn() && resource.data.ownerId == me() && isValidId(businessId);
+      allow delete: if signedIn() && resource.data.ownerId == me() && isValidId(businessId);
     }
 
-    // 4. Posts, Community Posts & Comments
+    // ---------------- 4. Posts & comments ----------------
     match /posts/{postId} {
-      allow get, list: if true;
-      allow create: if isSignedIn() && (request.resource.data.authorId == request.auth.uid || request.resource.data.ownerId == request.auth.uid) && isValidId(postId);
-      allow update: if isSignedIn() && isValidId(postId) && (
-        resource.data.authorId == request.auth.uid ||
-        resource.data.ownerId == request.auth.uid ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'savesCount', 'pinned', 'archived', 'updatedAt'])
-      );
-      allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || resource.data.ownerId == request.auth.uid) && isValidId(postId);
+      allow get: if canReadPost(resource.data) && !(signedIn() && hasBlocked(resource.data.authorId, me()));
+      allow list: if canListPost(resource.data);
+      // v3.3.0: a post document only ever exists as "published" (old app versions send no status).
+      // Posts still uploading live in pendingPosts (author-only), so nobody else can see them.
+      // When the post replaces a pending record, it must carry every photo (never half a post).
+      allow create: if signedIn() && isValidId(postId)
+        && incoming().authorId == me() && incoming().get('ownerId', me()) == me()
+        && incoming().get('status', 'published') == 'published'
+        && (!exists(/databases/$(database)/documents/pendingPosts/$(postId)) || (
+          get(/databases/$(database)/documents/pendingPosts/$(postId)).data.authorId == me()
+          && 'images' in incoming()
+          && incoming().images.size() == get(/databases/$(database)/documents/pendingPosts/$(postId)).data.photoCount))
+        && postFieldsValid(incoming())
+        && incoming().get('likesCount', 0) == 0 && incoming().get('commentsCount', 0) == 0
+        && incoming().get('savesCount', 0) == 0 && incoming().get('sharesCount', 0) == 0
+        && incoming().communityId is string && canPostIn(incoming().communityId)
+        && incoming().get('visibility', 'public') == expectedVisibility(incoming().communityId);
+      // Only the author edits; counters, visibility, author and community are server-managed.
+      allow update: if signedIn() && isValidId(postId) && resource.data.authorId == me()
+        && changed().hasOnly(['content', 'pinned', 'archived', 'updatedAt', 'images', 'mediaUrls', 'tag', 'eventDetails', 'offerDetails', 'communityLogoUrl'])
+        && postFieldsValid(incoming());
+      allow delete: if signedIn() && isValidId(postId) && (resource.data.authorId == me() || resource.data.get('ownerId', '') == me());
     }
 
+    // v3.3.0: a post whose photos are still uploading (or failed). Only its author can see it.
+    // status: uploading <-> failed. It becomes a real post by creating posts/{postId} with
+    // status "published" and deleting this record in the same batch.
+    match /pendingPosts/{postId} {
+      allow get, list: if signedIn() && resource.data.authorId == me();
+      allow create: if signedIn() && isValidId(postId)
+        && incoming().keys().hasOnly(['id', 'authorId', 'communityId', 'status', 'photoCount', 'content', 'type', 'createdAt', 'updatedAt', 'error'])
+        && incoming().authorId == me()
+        && incoming().get('id', postId) == postId
+        && incoming().status == 'uploading'
+        && incoming().photoCount is int && incoming().photoCount >= 1 && incoming().photoCount <= 5
+        && incoming().get('content', '') is string && incoming().get('content', '').size() <= 5000
+        && incoming().communityId is string && canPostIn(incoming().communityId)
+        && !exists(/databases/$(database)/documents/posts/$(postId));
+      allow update: if signedIn() && resource.data.authorId == me()
+        && changed().hasOnly(['status', 'updatedAt', 'error'])
+        && resource.data.status in ['uploading', 'failed']
+        && incoming().status in ['uploading', 'failed']
+        && incoming().get('error', '') is string && incoming().get('error', '').size() <= 500;
+      allow delete: if signedIn() && resource.data.authorId == me();
+    }
+
+    // v3.3.0: photo fallback while the project has no Firebase Storage bucket. One compressed
+    // photo per document (under Firestore's 1 MB limit). Written only while the author's post is
+    // pending; readable by others only once the post is published and they may read the post.
+    match /postPhotos/{photoId} {
+      allow get: if (signedIn() && resource.data.authorId == me())
+        || (exists(/databases/$(database)/documents/posts/$(resource.data.postId))
+          && canReadPost(get(/databases/$(database)/documents/posts/$(resource.data.postId)).data));
+      allow list: if signedIn() && resource.data.authorId == me();
+      allow create: if signedIn() && isValidId(photoId)
+        && incoming().keys().hasOnly(['authorId', 'postId', 'index', 'data', 'size', 'width', 'height', 'createdAt'])
+        && incoming().authorId == me()
+        && incoming().postId is string && photoId.matches('^' + incoming().postId + '_[a-zA-Z0-9_]+$')
+        && exists(/databases/$(database)/documents/pendingPosts/$(incoming().postId))
+        && get(/databases/$(database)/documents/pendingPosts/$(incoming().postId)).data.authorId == me()
+        && incoming().index is int && incoming().index >= 0 && incoming().index < 5
+        && incoming().data is string && incoming().data.size() > 100 && incoming().data.size() <= 1000000
+        && incoming().data.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        && incoming().size is int && incoming().size > 0;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.authorId == me();
+    }
+
+    // Older duplicate of posts (no longer written by the app).
     match /communityPosts/{postId} {
-      allow get, list: if true;
-      allow create: if isSignedIn() && (request.resource.data.authorId == request.auth.uid || request.resource.data.ownerId == request.auth.uid) && isValidId(postId);
-      allow update: if isSignedIn() && isValidId(postId) && (
-        resource.data.authorId == request.auth.uid ||
-        resource.data.ownerId == request.auth.uid ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'savesCount', 'pinned', 'archived', 'updatedAt'])
-      );
-      allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || resource.data.ownerId == request.auth.uid) && isValidId(postId);
+      allow get: if canReadPost(resource.data);
+      allow list: if canListPost(resource.data);
+      allow create, update: if false;
+      allow delete: if signedIn() && (resource.data.authorId == me() || resource.data.get('ownerId', '') == me());
     }
 
     match /comments/{commentId} {
-      allow get, list: if true;
-      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid && isValidId(commentId);
-      allow update: if isSignedIn() && isValidId(commentId) && (
-        resource.data.authorId == request.auth.uid ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
-      );
-      allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid && isValidId(commentId);
+      allow get, list: if canReadPost(get(/databases/$(database)/documents/posts/$(resource.data.postId)).data);
+      allow create: if signedIn() && isValidId(commentId)
+        && incoming().authorId == me()
+        && incoming().content is string && incoming().content.size() > 0 && incoming().content.size() <= 2000
+        && incoming().get('likesCount', 0) == 0
+        && exists(/databases/$(database)/documents/posts/$(incoming().postId))
+        && canReadPost(get(/databases/$(database)/documents/posts/$(incoming().postId)).data)
+        && incoming().get('communityId', null) == get(/databases/$(database)/documents/posts/$(incoming().postId)).data.get('communityId', null)
+        && (incoming().get('communityId', null) == null || canPostIn(incoming().communityId));
+      // likesCount is maintained by Cloud Functions (likes/{uid_commentId} with targetType 'comment')
+      allow update: if signedIn() && isValidId(commentId)
+        && resource.data.authorId == me() && changed().hasOnly(['content', 'updatedAt'])
+        && incoming().content is string && incoming().content.size() <= 2000;
+      allow delete: if signedIn() && resource.data.authorId == me() && isValidId(commentId);
     }
 
-    // 5. Social Engagements: Likes, Followers, Messages
+    // ---------------- 5. Likes, saves, follows ----------------
     match /likes/{likeId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(likeId);
-      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid && isValidId(likeId);
-      allow update: if false;
-    }
-
-    match /followers/{followId} {
-      allow get, list: if true;
-      allow create: if isSignedIn() && request.resource.data.followerId == request.auth.uid && isValidId(followId);
-      allow delete: if isSignedIn() && resource.data.followerId == request.auth.uid && isValidId(followId);
-      allow update: if false;
-    }
-
-    match /following/{followId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(followId);
-      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid && isValidId(followId);
+      allow get, list: if signedIn() && resource.data.userId == me();
+      allow create: if signedIn() && incoming().userId == me() && isValidId(likeId)
+        && likeId == me() + '_' + incoming().targetId
+        && incoming().keys().hasOnly(['userId', 'targetId', 'targetType', 'createdAt']);
+      allow delete: if signedIn() && resource.data.userId == me() && isValidId(likeId);
       allow update: if false;
     }
 
     match /savedPosts/{saveId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(saveId);
-      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid && isValidId(saveId);
+      allow get, list: if signedIn() && resource.data.userId == me();
+      allow create: if signedIn() && incoming().userId == me() && isValidId(saveId)
+        && saveId == me() + '_' + incoming().postId
+        && incoming().keys().hasOnly(['userId', 'postId', 'createdAt']);
+      allow delete: if signedIn() && resource.data.userId == me() && isValidId(saveId);
       allow update: if false;
+    }
+
+    // followers/{followerId_targetId}: status 'pending' (private account) | 'accepted' (missing = accepted)
+    match /followers/{followId} {
+      allow get: if signedIn() && (
+        me() == resource.data.followerId || me() == resource.data.targetId
+        || (resource.data.get('status', 'accepted') == 'accepted'
+            && (canSeeConnections(resource.data.targetId) || canSeeConnections(resource.data.followerId)))
+      );
+      // list: direct field access only (see canListPost); legacy edges get status='accepted' from the migration
+      allow list: if signedIn() && (
+        me() == resource.data.followerId || me() == resource.data.targetId
+        || (resource.data.status == 'accepted'
+            && (canSeeConnections(resource.data.targetId) || canSeeConnections(resource.data.followerId)))
+      );
+      allow create: if signedIn() && isValidId(followId)
+        && incoming().followerId == me() && followId == me() + '_' + incoming().targetId
+        && incoming().targetId != me() && incoming().targetType == 'user'
+        && incoming().keys().hasOnly(['id', 'followerId', 'targetId', 'targetType', 'status', 'createdAt'])
+        && incoming().status == (isPrivateUser(incoming().targetId) ? 'pending' : 'accepted')
+        && !blockedEitherWay(incoming().targetId);
+      // the private account accepts a request
+      allow update: if signedIn() && resource.data.targetId == me()
+        && resource.data.get('status', 'accepted') == 'pending' && incoming().status == 'accepted'
+        && changed().hasOnly(['status', 'acceptedAt']);
+      // unfollow / cancel request (follower) or decline / remove follower (target)
+      allow delete: if signedIn() && (resource.data.followerId == me() || resource.data.targetId == me());
+    }
+
+    // Legacy mirror of accepted follows, maintained by Cloud Functions.
+    match /following/{followId} {
+      allow get, list: if signedIn() && (
+        resource.data.userId == me() || resource.data.targetId == me()
+        || canSeeConnections(resource.data.userId) || canSeeConnections(resource.data.targetId));
+      allow write: if false;
     }
 
     match /joinedCommunities/{joinId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(joinId);
-      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid && isValidId(joinId);
+      allow get, list: if signedIn() && resource.data.userId == me();
+      allow create: if signedIn() && incoming().userId == me() && isValidId(joinId);
+      allow delete: if signedIn() && resource.data.userId == me() && isValidId(joinId);
       allow update: if false;
     }
 
+    // Legacy flat membership copy, maintained by Cloud Functions.
     match /communityMembers/{memberId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(memberId);
-      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid && isValidId(memberId);
-      allow update: if false;
+      allow get, list: if signedIn() && (
+        resource.data.userId == me() || !isPrivateComm(resource.data.communityId) || isActiveMember(resource.data.communityId));
+      allow write: if false;
     }
 
-    match /messages/{messageId} {
-      allow get, list: if isSignedIn() && (
-        resource.data.senderId == request.auth.uid ||
-        resource.data.receiverId == request.auth.uid
+    // ---------------- 6. Direct messages ----------------
+    match /chats/{chatId} {
+      allow get, list: if signedIn() && me() in resource.data.participants;
+      allow create: if signedIn()
+        && incoming().type == 'direct'
+        && incoming().participants is list && incoming().participants.size() == 2
+        && me() in incoming().participants
+        && incoming().participants[0] < incoming().participants[1]
+        && chatId == 'dm_' + incoming().participants[0] + '_' + incoming().participants[1]
+        && incoming().createdBy == me()
+        && !blockedEitherWay(otherOf(incoming().participants))
+        && incoming().isRequest == !(isAcceptedFollower(me(), otherOf(incoming().participants)) || isAcceptedFollower(otherOf(incoming().participants), me()))
+        && incoming().requestStatus == (incoming().isRequest ? 'pending' : 'none')
+        && incoming().requestFrom == (incoming().isRequest ? me() : null)
+        && incoming().lastMessage == null
+        && incoming().get('mutedBy', []) == [];
+      allow update: if signedIn() && me() in resource.data.participants && (
+        // summary, typing, read/delivered receipts, mute & delete-for-me
+        (changed().hasOnly(['lastMessage', 'lastMessageAt', 'unreadCount', 'typing', 'lastReadAt', 'lastDeliveredAt', 'mutedBy', 'deletedFor', 'participantInfo'])
+          && !blockedEitherWay(otherOf(resource.data.participants))
+          && incoming().get('mutedBy', []).toSet().difference(resource.data.get('mutedBy', []).toSet()).hasOnly([me()])
+          && resource.data.get('mutedBy', []).toSet().difference(incoming().get('mutedBy', []).toSet()).hasOnly([me()])
+          && incoming().get('deletedFor', {}).diff(resource.data.get('deletedFor', {})).affectedKeys().hasOnly([me()])
+          && incoming().get('lastReadAt', {}).diff(resource.data.get('lastReadAt', {})).affectedKeys().hasOnly([me()])
+          && incoming().get('typing', {}).diff(resource.data.get('typing', {})).affectedKeys().hasOnly([me()]))
+        // the person who received the request accepts or declines it
+        || (resource.data.requestStatus == 'pending' && resource.data.requestFrom != me()
+          && changed().hasOnly(['requestStatus', 'isRequest'])
+          && ((incoming().requestStatus == 'accepted' && incoming().isRequest == false)
+              || (incoming().requestStatus == 'declined' && incoming().isRequest == resource.data.isRequest)))
       );
-      allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid && isValidId(messageId);
-      allow delete: if isSignedIn() && resource.data.senderId == request.auth.uid;
-      allow update: if false;
+      allow delete: if false;
+
+      match /messages/{msgId} {
+        allow get, list: if isChatParticipant(chatId);
+        allow create: if isChatParticipant(chatId)
+          && incoming().senderId == me()
+          && incoming().type in ['text', 'emoji', 'image', 'post', 'community']
+          && incoming().text is string && incoming().text.size() <= 2000
+          && (!('mediaUrl' in incoming()) || (incoming().mediaUrl is string && incoming().mediaUrl.size() <= 700000))
+          && incoming().createdAt == request.time
+          && incoming().seenBy == [me()]
+          && incoming().reactions == {}
+          && incoming().deletedFor == []
+          && incoming().isUnsent == false
+          && incoming().keys().hasOnly(['senderId', 'type', 'text', 'mediaUrl', 'mediaWidth', 'mediaHeight', 'sharedPost', 'sharedCommunity', 'replyTo', 'createdAt', 'seenBy', 'reactions', 'deletedFor', 'isUnsent'])
+          && !blockedEitherWay(otherOf(chatData(chatId).participants))
+          && chatData(chatId).get('requestStatus', 'none') != 'declined'
+          // v3.2.1: anyone may message anyone (public or private account) with TEXT. While the
+          // request is pending only the requester writes, and only text/emoji (or a shared
+          // post/community card): no photos or videos (no image type, no mediaUrl) until the
+          // recipient accepts. After accept (requestStatus 'accepted') or for a normal chat ('none')
+          // both sides may send photos.
+          && (chatData(chatId).get('requestStatus', 'none') != 'pending' || (
+                chatData(chatId).requestFrom == me()
+                && incoming().type in ['text', 'emoji', 'post', 'community']
+                && !('mediaUrl' in incoming())));
+        allow update: if isChatParticipant(chatId) && (
+          (changed().hasOnly(['reactions']) && incoming().reactions.diff(resource.data.reactions).affectedKeys().hasOnly([me()]))
+          || (changed().hasOnly(['seenBy']) && incoming().seenBy.toSet().difference(resource.data.seenBy.toSet()) == [me()].toSet()
+              && resource.data.seenBy.toSet().difference(incoming().seenBy.toSet()).size() == 0)
+          || (changed().hasOnly(['deletedFor']) && incoming().deletedFor.toSet().difference(resource.data.deletedFor.toSet()) == [me()].toSet()
+              && resource.data.deletedFor.toSet().difference(incoming().deletedFor.toSet()).size() == 0)
+          // unsend for everyone: sender only, content wiped
+          || (resource.data.senderId == me() && incoming().isUnsent == true && incoming().text == ''
+              && changed().hasOnly(['isUnsent', 'text', 'mediaUrl', 'sharedPost', 'sharedCommunity', 'replyTo', 'reactions']))
+        );
+        allow delete: if false;
+      }
+    }
+
+    // Old one-way notes (pre-v3). Read-only now.
+    match /messages/{messageId} {
+      allow get, list: if signedIn() && (resource.data.senderId == me() || resource.data.receiverId == me());
+      allow create, update: if false;
+      allow delete: if signedIn() && resource.data.senderId == me();
+    }
+
+    match /reports/{reportId} {
+      allow create: if signedIn() && incoming().reporterId == me()
+        && incoming().reason is string && incoming().reason.size() <= 500
+        && incoming().targetType in ['user', 'chat', 'message', 'post'];
+      allow read, update, delete: if false;
     }
 
     match /notifications/{notificationId} {
-      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isSignedIn();
-      allow update: if isSignedIn() && resource.data.userId == request.auth.uid &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get, list: if signedIn() && resource.data.userId == me();
+      // The app may only create social notifications in its own name; moderation, medal,
+      // invite and request notifications come from Cloud Functions.
+      allow create: if signedIn() && incoming().actorId == me() && incoming().userId != me()
+        && incoming().type in ['like', 'comment', 'follow', 'community_update', 'offer', 'reward', 'announcement'];
+      allow update: if signedIn() && resource.data.userId == me() && changed().hasOnly(['read']);
+      allow delete: if signedIn() && resource.data.userId == me();
     }
 
-    // 6. Reward Points & History
+    // ---------------- 7. Points history (server-written) ----------------
     match /reward_points/{userId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isSignedIn() && (
-        isOwner(userId) ||
-        request.auth.uid != null
-      );
-      allow delete: if false;
+      allow read, write: if false;
     }
-
     match /reward_history/{historyId} {
-      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(historyId);
-      allow update, delete: if false;
+      allow get, list: if signedIn() && resource.data.userId == me();
+      allow write: if false;
     }
-
     match /rewardHistory/{historyId} {
-      allow get, list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(historyId);
-      allow update, delete: if false;
+      allow get, list: if signedIn() && resource.data.userId == me();
+      allow write: if false;
     }
 
-    // 7. Offers & Rewards Catalogs
+    // ---------------- 8. Catalogs: only the community owner (or the business itself) edits ----------------
+    function catalogWriteOk(d) {
+      return signedIn() && (
+        (d.get('communityId', '') != '' && d.get('communityId', '') != null && commExists(d.communityId) && comm(d.communityId).ownerId == me())
+        || ((d.get('communityId', '') == '' || d.get('communityId', '') == null) && d.get('businessId', '') == me())
+      );
+    }
+    function catalogPriceOk(d) {
+      return !('pointsCost' in d) || (d.pointsCost is int && d.pointsCost > 0 && d.pointsCost <= 100000000);
+    }
     match /offers/{offerId} {
       allow get, list: if true;
-      allow create, update, delete: if isSignedIn() && isValidId(offerId);
+      allow create: if isValidId(offerId) && catalogWriteOk(incoming());
+      allow update: if isValidId(offerId) && catalogWriteOk(resource.data) && catalogWriteOk(incoming());
+      allow delete: if catalogWriteOk(resource.data);
     }
-
     match /rewards/{rewardId} {
       allow get, list: if true;
-      allow create, update, delete: if isSignedIn() && isValidId(rewardId);
+      allow create: if isValidId(rewardId) && catalogWriteOk(incoming()) && catalogPriceOk(incoming());
+      allow update: if isValidId(rewardId) && catalogWriteOk(resource.data) && catalogWriteOk(incoming()) && catalogPriceOk(incoming());
+      allow delete: if catalogWriteOk(resource.data);
     }
-
-    // 8. Coupons & Coupon Redemption (prevents duplicate redemption)
-    match /coupons/{couponId} {
-      allow get, list: if true;
-      allow create, update, delete: if isSignedIn() && isValidId(couponId);
-    }
-
-    match /coupon_redemption/{redemptionId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(redemptionId);
-      allow update, delete: if false;
-    }
-
-    // 9. Events
-    match /events/{eventId} {
-      allow get, list: if true;
-      allow create, update, delete: if isSignedIn() && isValidId(eventId);
-    }
-
-    // 10. QR Codes (Verified system QR codes)
-    match /qr_codes/{qrId} {
-      allow get, list: if true;
-      allow create: if isSignedIn() && isValidId(qrId);
-      allow update: if isSignedIn() && isValidId(qrId);
-      allow delete: if isSignedIn() && isValidId(qrId);
-    }
-
-    // 11. Community Check-Ins & Checkins alias
-    match /check_ins/{checkInId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(checkInId);
-      allow update, delete: if false;
-    }
-
-    match /communityCheckins/{checkInId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(checkInId);
-      allow update, delete: if false;
-    }
-
-    // 12. Community Followers & Analytics
-    match /communityFollowers/{followId} {
-      allow get, list: if true;
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid && isValidId(followId);
-      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid && isValidId(followId);
-      allow update: if false;
-    }
-
     match /communityOffers/{offerId} {
       allow get, list: if true;
-      allow create, update, delete: if isSignedIn() && isValidId(offerId);
+      allow create: if isValidId(offerId) && catalogWriteOk(incoming());
+      allow update: if catalogWriteOk(resource.data) && catalogWriteOk(incoming());
+      allow delete: if catalogWriteOk(resource.data);
     }
-
     match /communityRewards/{rewardId} {
       allow get, list: if true;
-      allow create, update, delete: if isSignedIn() && isValidId(rewardId);
+      allow create: if isValidId(rewardId) && catalogWriteOk(incoming()) && catalogPriceOk(incoming());
+      allow update: if catalogWriteOk(resource.data) && catalogWriteOk(incoming()) && catalogPriceOk(incoming());
+      allow delete: if catalogWriteOk(resource.data);
     }
 
+    match /coupons/{couponId} {
+      allow get, list: if true;
+      allow create, update, delete: if isSignedIn2() && isValidId(couponId);
+      function isSignedIn2() { return signedIn(); }
+    }
+    match /coupon_redemption/{redemptionId} {
+      allow get, list: if signedIn();
+      allow create: if signedIn() && incoming().userId == me() && isValidId(redemptionId);
+      allow update, delete: if false;
+    }
+
+    match /events/{eventId} {
+      allow get, list: if true;
+      allow create: if signedIn() && isValidId(eventId) && incoming().get('organizerId', me()) == me();
+      allow update, delete: if signedIn() && isValidId(eventId) && resource.data.get('organizerId', me()) == me();
+    }
+
+    match /qr_codes/{qrId} {
+      allow get, list: if true;
+      allow create, update, delete: if signedIn() && isValidId(qrId);
+    }
+
+    // ---------------- 9. Check-ins (server-written) ----------------
+    match /check_ins/{checkInId} {
+      allow get, list: if signedIn() && (resource.data.userId == me() || isCommAdmin(resource.data.communityId));
+      allow write: if false;
+    }
+    match /communityCheckins/{checkInId} {
+      allow get, list: if signedIn() && (resource.data.userId == me() || isCommAdmin(resource.data.communityId));
+      allow write: if false;
+    }
+
+    // ---------------- 10. Community followers & analytics ----------------
+    match /communityFollowers/{followId} {
+      allow get, list: if true;
+      allow create: if signedIn() && incoming().userId == me() && isValidId(followId);
+      allow delete: if signedIn() && resource.data.userId == me() && isValidId(followId);
+      allow update: if false;
+    }
     match /communityAnalytics/{analyticsId} {
       allow get, list: if true;
-      allow create, update: if isSignedIn() && isValidId(analyticsId);
+      allow create: if signedIn() && isValidId(analyticsId) && commExists(analyticsId) && comm(analyticsId).ownerId == me();
+      allow update: if signedIn() && isValidId(analyticsId)
+        && (changed().hasOnly(['totalViews', 'totalFollowers', 'updatedAt']) || (commExists(analyticsId) && comm(analyticsId).ownerId == me()
+            && !changed().hasAny(['totalCheckins', 'totalPointsAwarded', 'totalRedemptions'])));
       allow delete: if false;
+    }
+    // ===== v3.5.0 sub-communities =====
+    // subCommunities/{subId} (+ subMembers, messages, announcements, offers) and subInviteCodes/{code}.
+    // All writes come from the app (batched), so this works without Cloud Functions. Roles:
+    //   sub admin = an active owner/manager of the sub who is still in the main community,
+    //               or the main community's owner;
+    //   sub owner = the sub's owner role, or the main community's owner.
+    // Content (chat, announcements, offers) is readable only by active sub members who are still
+    // active members of the main community (and by the main community's owner).
+    function subPath(s) { return /databases/$(database)/documents/subCommunities/$(s); }
+    function subDoc(s) { return get(subPath(s)).data; }
+    function subAfter(s) { return getAfter(subPath(s)).data; }
+    function subMemPath(s, u) { return /databases/$(database)/documents/subCommunities/$(s)/subMembers/$(u); }
+    function subMemOf(s, u) { return get(subMemPath(s, u)).data; }
+    function subMemAfter(s, u) { return getAfter(subMemPath(s, u)).data; }
+    function hasSubMem(s, u) { return exists(subMemPath(s, u)); }
+    function isSubActiveUid(s, u) { return hasSubMem(s, u) && subMemOf(s, u).status == 'active'; }
+    function isSubAdminUid(s, u) { return isSubActiveUid(s, u) && subMemOf(s, u).role in ['owner', 'manager']; }
+    function parentOf(s) { return subDoc(s).parentCommunityId; }
+    function parentOk(cid) { return isActiveMember(cid) || isCommOwner(cid); }
+    function isSubActive(s) { return signedIn() && isSubActiveUid(s, me()) && parentOk(parentOf(s)); }
+    function isSubAdmin(s) { return signedIn() && ((isSubAdminUid(s, me()) && parentOk(parentOf(s))) || isCommOwner(parentOf(s))); }
+    function isSubOwner(s) {
+      return signedIn() && ((isSubActiveUid(s, me()) && subMemOf(s, me()).role == 'owner' && parentOk(parentOf(s))) || isCommOwner(parentOf(s)));
+    }
+    function canReadSubContent(s) { return signedIn() && (isSubActive(s) || isCommOwner(parentOf(s))); }
+    function subDeleting(s) { return subDoc(s).get('deleting', false) == true; }
+    function canCreateSubIn(cid) {
+      return isCommOwner(cid) || (isCommManager(cid) && me() in comm(cid).get('subCommunityCreatorIds', []));
+    }
+    // the target of an invite must be a current member (or the owner) of the main community
+    function inParent(cid, u) {
+      return (exists(memberPath(cid, u)) && get(memberPath(cid, u)).data.status in ['active', 'suspended']) || comm(cid).ownerId == u;
+    }
+    function subCountUp(s) { return subAfter(s).memberCount == subDoc(s).memberCount + 1; }
+    function subCountDown(s) { return subAfter(s).memberCount == subDoc(s).memberCount - 1; }
+    function subShapeOk(d) {
+      return d.keys().hasOnly(['parentCommunityId', 'parentName', 'name', 'description', 'logoUrl', 'type', 'createdBy', 'createdAt', 'updatedAt',
+          'memberCount', 'memberCountBy', 'pinnedMessage', 'inviteCode', 'deleting'])
+        && d.name is string && d.name.size() >= 2 && d.name.size() <= 60
+        && d.get('description', '') is string && d.get('description', '').size() <= 500
+        && (d.get('logoUrl', null) == null || (d.logoUrl is string && d.logoUrl.size() <= 250000))
+        && d.type in ['public', 'private']
+        && d.memberCount is int && d.memberCount >= 0
+        && (d.get('inviteCode', null) == null || (d.inviteCode is string && d.inviteCode.matches('^[A-Z0-9]{8}$')))
+        && (d.get('pinnedMessage', null) == null || (d.pinnedMessage is map && d.pinnedMessage.keys().hasOnly(['id', 'text', 'senderName'])
+            && d.pinnedMessage.text is string && d.pinnedMessage.text.size() <= 300));
+    }
+    function subMemShapeOk(d, s, u) {
+      return d.keys().hasOnly(['uid', 'subId', 'parentCommunityId', 'role', 'status', 'joinedAt', 'invitedBy', 'notificationsMuted', 'chatMutedUntil',
+          'name', 'username', 'avatar', 'viaCode', 'removedVia', 'removedReason', 'removedBy', 'updatedAt'])
+        && d.uid == u && d.subId == s
+        && d.role in ['owner', 'manager', 'member']
+        && d.status in ['active', 'invited', 'requested', 'removed', 'left']
+        && d.get('notificationsMuted', false) is bool
+        && (d.get('chatMutedUntil', null) == null || d.chatMutedUntil is timestamp)
+        && d.get('name', '') is string && d.get('name', '').size() <= 80
+        && d.get('avatar', '') is string && d.get('avatar', '').size() <= 4000;
+    }
+    // sub admins may act on members; managers only on plain members, never on the owner
+    function canManageSubMember(s, target) {
+      return (isSubOwner(s) && target.role != 'owner') || (isSubAdmin(s) && target.role == 'member');
+    }
+
+    // member doc updates (let-bindings so each lookup is evaluated once; split in two for the
+    // 10-variable-per-function limit)
+    function subMemberUpdateOk(s, uid) {
+      let cid = resource.data.parentCommunityId;
+      let sub = subDoc(s);
+      let c = comm(cid);
+      let mainOwner = c.ownerId == request.auth.uid;
+      let myMainOk = mainOwner || isActiveMember(cid);
+      let myDoc = hasSubMem(s, request.auth.uid) ? subMemOf(s, request.auth.uid) : null;
+      let iAmActive = myDoc != null && myDoc.status == 'active' && myMainOk;
+      let admin = mainOwner || (iAmActive && myDoc.role in ['owner', 'manager']);
+      let owner = mainOwner || (iAmActive && myDoc.role == 'owner');
+      return subMemShapeOk(request.resource.data, s, uid) && request.resource.data.parentCommunityId == cid
+        && subMemUpdateBranches(s, uid, sub, admin, owner, myMainOk, mainOwner || request.auth.uid in c.get('managerIds', []));
+    }
+    function subMemUpdateBranches(s, uid, sub, admin, owner, myMainOk, mainAdmin) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let keys = after.diff(before).affectedKeys();
+      let subNext = subAfter(s);
+      let up = subNext.memberCount == sub.memberCount + 1;
+      let down = subNext.memberCount == sub.memberCount - 1;
+      let self = uid == request.auth.uid;
+      let codeOk = sub.get('inviteCode', null) != null && after.get('viaCode', '') == sub.get('inviteCode', null);
+      let cameBack = before.status == 'left' || (before.status == 'removed' && before.get('removedVia', '') == 'parent');
+      return
+        // self: accept an invite (counter +1)
+        (self && before.status == 'invited' && after.status == 'active' && after.role == 'member'
+          && keys.hasOnly(['status', 'joinedAt', 'updatedAt', 'name', 'username', 'avatar']) && myMainOk && up)
+        // self: rejoin a public one after leaving (or after a main-community removal they came back from)
+        || (self && cameBack && sub.type == 'public' && myMainOk && after.status == 'active' && after.role == 'member'
+          && keys.hasOnly(['status', 'role', 'joinedAt', 'updatedAt', 'name', 'username', 'avatar']) && up)
+        // self: ask again with the invite code
+        || (self && cameBack && myMainOk && after.status == 'requested' && after.role == 'member' && codeOk
+          && keys.hasOnly(['status', 'role', 'viaCode', 'joinedAt', 'updatedAt', 'name', 'username', 'avatar', 'invitedBy', 'notificationsMuted']))
+        // self: leave (counter -1). The owner can't leave; they delete it instead.
+        || (self && before.status == 'active' && before.role != 'owner' && after.status == 'left' && after.role == 'member'
+          && keys.hasOnly(['status', 'role', 'updatedAt']) && down)
+        // self: mute / unmute notifications
+        || (self && keys.hasOnly(['notificationsMuted', 'updatedAt']))
+        // admin: approve a join request (counter +1)
+        || (admin && before.status == 'requested' && after.status == 'active' && after.role == 'member'
+          && keys.hasOnly(['status', 'joinedAt', 'updatedAt']) && up)
+        // admin: invite again someone who left or was removed
+        || (!self && admin && before.status in ['left', 'removed'] && after.status == 'invited' && after.role == 'member'
+          && after.invitedBy == request.auth.uid && inParent(before.parentCommunityId, uid) && keys.hasOnly(['status', 'role', 'invitedBy', 'updatedAt']))
+        // admin: remove (counter -1), mute in chat, promote / demote (promote / demote: owner only).
+        // The owner acts on anyone but the owner; managers only on plain members.
+        || (!self && before.status == 'active' && ((owner && before.role != 'owner') || (admin && before.role == 'member')) && (
+            (after.status == 'removed' && after.role == 'member' && after.get('removedVia', '') == 'sub' && after.get('removedBy', '') == request.auth.uid
+              && keys.hasOnly(['status', 'role', 'removedVia', 'removedReason', 'removedBy', 'updatedAt']) && down)
+            || keys.hasOnly(['chatMutedUntil', 'updatedAt'])
+            || (owner && after.role in ['member', 'manager'] && keys.hasOnly(['role', 'updatedAt']))))
+        // main community owner / manager: removal cascade after a kick or ban from the main community
+        || (mainAdmin && before.status in ['active', 'invited', 'requested']
+          && after.status == 'removed' && after.get('removedVia', '') == 'parent'
+          && keys.hasOnly(['status', 'removedVia', 'removedReason', 'removedBy', 'updatedAt'])
+          && (before.status != 'active' || down));
+    }
+
+    // the sub-community counter on the main community moves only together with a sub-community
+    // being created / deleted in the same batch (max 10 per main community)
+    match /communities/{communityId} {
+      allow update: if signedIn() && isValidId(communityId)
+        && changed().hasOnly(['subCommunityCount', 'lastSubCommunityId'])
+        && incoming().lastSubCommunityId is string && isValidId(incoming().lastSubCommunityId)
+        && (
+          (incoming().subCommunityCount == resource.data.get('subCommunityCount', 0) + 1 && incoming().subCommunityCount <= 10
+            && !exists(subPath(incoming().lastSubCommunityId)) && existsAfter(subPath(incoming().lastSubCommunityId))
+            && subAfter(incoming().lastSubCommunityId).parentCommunityId == communityId)
+          || (incoming().subCommunityCount == resource.data.get('subCommunityCount', 0) - 1 && incoming().subCommunityCount >= 0
+            && exists(subPath(incoming().lastSubCommunityId)) && !existsAfter(subPath(incoming().lastSubCommunityId))
+            && subDoc(incoming().lastSubCommunityId).parentCommunityId == communityId)
+        );
+    }
+
+    match /subCommunities/{subId} {
+      // public: any current member of the main community; private: only its members / invitees /
+      // requesters; the main community's owner and managers see the card (not the content)
+      allow get: if signedIn() && (
+        (resource.data.type == 'public' && parentOk(resource.data.parentCommunityId))
+        || (hasSubMem(subId, me()) && subMemOf(subId, me()).status in ['active', 'invited', 'requested'] && parentOk(resource.data.parentCommunityId))
+        || isCommAdmin(resource.data.parentCommunityId));
+      allow list: if signedIn() && (
+        (resource.data.type == 'public' && parentOk(resource.data.parentCommunityId))
+        || isCommAdmin(resource.data.parentCommunityId));
+      allow create: if signedIn() && isValidId(subId)
+        && subShapeOk(incoming())
+        && incoming().createdBy == me()
+        && incoming().memberCount == 1
+        && incoming().get('deleting', false) == false
+        && commExists(incoming().parentCommunityId)
+        && canCreateSubIn(incoming().parentCommunityId)
+        && comm(incoming().parentCommunityId).get('subCommunityCount', 0) < 10
+        && getAfter(/databases/$(database)/documents/communities/$(incoming().parentCommunityId)).data.get('subCommunityCount', 0)
+             == comm(incoming().parentCommunityId).get('subCommunityCount', 0) + 1
+        && existsAfter(subMemPath(subId, me())) && subMemAfter(subId, me()).role == 'owner' && subMemAfter(subId, me()).status == 'active'
+        && (incoming().get('inviteCode', null) == null || existsAfter(/databases/$(database)/documents/subInviteCodes/$(incoming().inviteCode)));
+      allow update: if signedIn() && subShapeOk(incoming())
+        && incoming().parentCommunityId == resource.data.parentCommunityId
+        && incoming().createdBy == resource.data.createdBy
+        && (
+          // admins: details and the pinned message; the owner also switches public/private, rotates the invite code and starts deletion
+          (isSubAdmin(subId) && changed().hasOnly(['name', 'description', 'logoUrl', 'pinnedMessage', 'updatedAt']))
+          || (isSubOwner(subId) && changed().hasOnly(['name', 'description', 'logoUrl', 'pinnedMessage', 'type', 'inviteCode', 'deleting', 'updatedAt'])
+              && (incoming().get('inviteCode', null) == null || incoming().inviteCode == resource.data.get('inviteCode', null)
+                  || existsAfter(/databases/$(database)/documents/subInviteCodes/$(incoming().inviteCode))))
+          // member counter: +1 / -1 only together with that member becoming / stopping being active in this batch
+          || (changed().hasOnly(['memberCount', 'memberCountBy']) && incoming().memberCountBy is string && (
+                (incoming().memberCount == resource.data.memberCount + 1
+                  && !(hasSubMem(subId, incoming().memberCountBy) && subMemOf(subId, incoming().memberCountBy).status == 'active')
+                  && existsAfter(subMemPath(subId, incoming().memberCountBy)) && subMemAfter(subId, incoming().memberCountBy).status == 'active')
+                || (incoming().memberCount == resource.data.memberCount - 1
+                  && isSubActiveUid(subId, incoming().memberCountBy)
+                  && (!existsAfter(subMemPath(subId, incoming().memberCountBy)) || subMemAfter(subId, incoming().memberCountBy).status != 'active'))))
+        );
+      // owner only, together with the main community's counter (see communities above)
+      allow delete: if isSubOwner(subId)
+        && getAfter(/databases/$(database)/documents/communities/$(resource.data.parentCommunityId)).data.get('subCommunityCount', 0)
+             == comm(resource.data.parentCommunityId).get('subCommunityCount', 0) - 1;
+
+      match /subMembers/{uid} {
+        allow get, list: if signedIn() && (uid == me() || canReadSubContent(subId));
+        allow create: if signedIn() && subMemShapeOk(incoming(), subId, uid) && incoming().get('chatMutedUntil', null) == null && (
+          // 1. the creator's own owner doc, in the sub-community's create batch
+          (uid == me() && !exists(subPath(subId)) && existsAfter(subPath(subId)) && subAfter(subId).createdBy == me()
+            && incoming().parentCommunityId == subAfter(subId).parentCommunityId
+            && incoming().role == 'owner' && incoming().status == 'active')
+          // 2. one-tap join of a public sub-community (counter +1 in the same batch)
+          || (uid == me() && subDoc(subId).type == 'public' && parentOk(subDoc(subId).parentCommunityId)
+            && incoming().parentCommunityId == subDoc(subId).parentCommunityId
+            && incoming().role == 'member' && incoming().status == 'active' && subCountUp(subId))
+          // 3. an admin invites a member of the main community
+          || (uid != me() && isSubAdmin(subId) && incoming().parentCommunityId == subDoc(subId).parentCommunityId
+            && incoming().role == 'member' && incoming().status == 'invited' && incoming().invitedBy == me()
+            && inParent(subDoc(subId).parentCommunityId, uid))
+          // 4. request to join a private one with its current invite code (link / QR)
+          || (uid == me() && incoming().parentCommunityId == subDoc(subId).parentCommunityId && parentOk(subDoc(subId).parentCommunityId)
+            && incoming().role == 'member' && incoming().status == 'requested'
+            && subDoc(subId).get('inviteCode', null) != null && incoming().get('viaCode', '') == subDoc(subId).inviteCode)
+        );
+        allow update: if signedIn() && subMemberUpdateOk(subId, uid);
+        allow delete: if signedIn() && (
+          // decline an invite / cancel my request
+          (uid == me() && resource.data.status in ['invited', 'requested'])
+          // admin: cancel an invite / reject a request / tidy up
+          || (isSubAdmin(subId) && resource.data.status in ['invited', 'requested', 'left', 'removed'])
+          // owner deleting the whole sub-community
+          || (isSubOwner(subId) && (subDeleting(subId) || !existsAfter(subPath(subId))))
+        );
+      }
+
+      match /messages/{msgId} {
+        allow get, list: if canReadSubContent(subId);
+        allow create: if isSubActive(subId)
+          && !(subMemOf(subId, me()).get('chatMutedUntil', null) != null && subMemOf(subId, me()).chatMutedUntil > request.time)
+          && incoming().senderId == me()
+          && incoming().createdAt == request.time
+          && incoming().keys().hasOnly(['senderId', 'senderName', 'senderAvatar', 'type', 'text', 'imageUrl', 'replyTo', 'createdAt'])
+          && incoming().senderName is string && incoming().senderName.size() <= 80
+          && incoming().get('senderAvatar', '') is string && incoming().get('senderAvatar', '').size() <= 4000
+          && incoming().type in ['text', 'image']
+          && incoming().text is string && incoming().text.size() <= 2000
+          && (incoming().type == 'text'
+                ? (incoming().text.size() > 0 && !('imageUrl' in incoming()))
+                : (incoming().imageUrl is string && incoming().imageUrl.size() > 0 && incoming().imageUrl.size() <= 400000))
+          && (incoming().get('replyTo', null) == null || (incoming().replyTo is map && incoming().replyTo.keys().hasOnly(['id', 'text', 'senderName'])));
+        allow update: if false;
+        allow delete: if signedIn() && ((resource.data.senderId == me() && isSubActive(subId)) || isSubAdmin(subId));
+      }
+
+      match /announcements/{annId} {
+        allow get, list: if canReadSubContent(subId);
+        allow create: if isSubAdmin(subId)
+          && incoming().authorId == me()
+          && incoming().createdAt == request.time
+          && incoming().keys().hasOnly(['authorId', 'authorName', 'text', 'imageUrl', 'reactions', 'createdAt'])
+          && incoming().authorName is string && incoming().authorName.size() <= 80
+          && incoming().text is string && incoming().text.size() > 0 && incoming().text.size() <= 2000
+          && (!('imageUrl' in incoming()) || (incoming().imageUrl is string && incoming().imageUrl.size() <= 400000))
+          && incoming().reactions == {};
+        // members (and admins) react: only their own key, one short emoji
+        allow update: if canReadSubContent(subId)
+          && changed().hasOnly(['reactions'])
+          && incoming().reactions.diff(resource.data.reactions).affectedKeys().hasOnly([me()])
+          && (!(me() in incoming().reactions) || (incoming().reactions[me()] is string && incoming().reactions[me()].size() <= 16));
+        allow delete: if isSubAdmin(subId);
+      }
+
+      match /offers/{offerId} {
+        allow get, list: if canReadSubContent(subId);
+        allow create: if isSubAdmin(subId)
+          && incoming().createdBy == me()
+          && incoming().createdAt == request.time
+          && incoming().keys().hasOnly(['title', 'description', 'imageUrl', 'validTill', 'code', 'createdBy', 'createdAt'])
+          && incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 80
+          && incoming().description is string && incoming().description.size() <= 1000
+          && (!('imageUrl' in incoming()) || (incoming().imageUrl is string && incoming().imageUrl.size() <= 400000))
+          && (!('code' in incoming()) || (incoming().code is string && incoming().code.size() <= 30))
+          && incoming().validTill is timestamp && incoming().validTill > request.time;
+        allow update: if false;
+        allow delete: if isSubAdmin(subId);
+      }
+    }
+
+    // A collection-group read of my own sub-memberships (nested list, private cards), and the
+    // main community admins' read for the kick/ban cascade.
+    match /{path=**}/subMembers/{memberUid} {
+      allow list: if signedIn() && (resource.data.uid == me() || isCommAdmin(resource.data.parentCommunityId));
+    }
+
+    // Invite codes for private sub-communities: get-only (no listing), so a link / QR lets a
+    // signed-in user find the sub-community to ask to join.
+    match /subInviteCodes/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() && code.matches('^[A-Z0-9]{8}$')
+        && incoming().keys().hasOnly(['subId', 'parentCommunityId', 'subName', 'ownerId', 'createdBy', 'createdAt'])
+        && incoming().createdBy == me() && incoming().ownerId is string && incoming().subName is string && incoming().subName.size() <= 80
+        && existsAfter(subPath(incoming().subId)) && subAfter(incoming().subId).get('inviteCode', null) == code
+        && subAfter(incoming().subId).parentCommunityId == incoming().parentCommunityId
+        && (isSubOwner(incoming().subId) || (!exists(subPath(incoming().subId)) && subAfter(incoming().subId).createdBy == me()));
+      allow update: if false;
+      allow delete: if signedIn() && (!existsAfter(subPath(resource.data.subId))
+        || subAfter(resource.data.subId).get('inviteCode', null) != code) && isSubOwner(resource.data.subId);
+    }
+
+    // Sub-community notifications, created by the app in the sender's name with role checks.
+    // Chat pings use one doc per sub-community per recipient (id subchat_<subId>_<uid>), overwritten.
+    match /notifications/{notificationId} {
+      function subNotifOk() {
+        let n = incoming();
+        return signedIn() && n.actorId == me() && n.userId is string && n.userId != me() && n.read == false
+          && n.keys().hasOnly(['userId', 'actorId', 'actorName', 'actorUsername', 'actorAvatar', 'type', 'title', 'message', 'targetId', 'data', 'read', 'createdAt'])
+          && n.title is string && n.title.size() <= 120 && n.message is string && n.message.size() <= 300
+          && n.get('actorAvatar', '') is string && n.get('actorAvatar', '').size() <= 4000
+          && n.data is map && n.data.subId is string && n.targetId == n.data.subId
+          && (
+            (n.type == 'sub_invite' && isSubAdmin(n.data.subId) && subMemAfter(n.data.subId, n.userId).status == 'invited')
+            || (n.type == 'sub_join_request' && subMemAfter(n.data.subId, me()).status == 'requested'
+                && (isSubAdminUid(n.data.subId, n.userId) || n.userId == comm(subDoc(n.data.subId).parentCommunityId).ownerId))
+            || (n.type in ['sub_announcement', 'sub_offer', 'sub_update'] && isSubAdmin(n.data.subId) && isSubActiveUid(n.data.subId, n.userId))
+            || (n.type == 'sub_message' && notificationId == 'subchat_' + n.data.subId + '_' + n.userId
+                && isSubActive(n.data.subId) && isSubActiveUid(n.data.subId, n.userId))
+          );
+      }
+      allow create: if subNotifOk();
+      allow update: if resource.data.type == 'sub_message' && resource.data.userId == incoming().userId && subNotifOk();
     }
   }
 }

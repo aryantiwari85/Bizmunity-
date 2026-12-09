@@ -189,7 +189,8 @@ export function calculateCheckInStreak(
  * 3. checkin (Check-In QR)
  */
 export interface ParsedQRPayload {
-  type: 'user' | 'community' | 'checkin' | 'unknown';
+  type: 'user' | 'community' | 'checkin' | 'invite' | 'unknown';
+  inviteCode?: string;
   userId?: string;
   username?: string;
   name?: string;
@@ -207,9 +208,20 @@ export function parseQRPayload(raw: string): ParsedQRPayload {
 
   const trimmed = raw.trim();
 
+  // v3: invite link (…?invite=CODE or bizmunity://invite/CODE)
+  const inviteMatch = trimmed.match(/[?&]invite=([A-Za-z0-9]{6,12})/) || trimmed.match(/^bizmunity:\/\/invite\/([A-Za-z0-9]{6,12})/i);
+  if (inviteMatch) {
+    return { type: 'invite', inviteCode: inviteMatch[1].toUpperCase(), raw: trimmed };
+  }
+
   // 1. Try JSON format
   try {
     const obj = JSON.parse(trimmed);
+
+    // v3: community invite QR
+    if (obj.type === 'invite' && obj.code) {
+      return { type: 'invite', inviteCode: String(obj.code).toUpperCase(), communityId: obj.communityId, name: obj.name, raw: trimmed };
+    }
 
     // Check-In QR
     if (obj.type === 'checkin' || obj.checkInCode) {

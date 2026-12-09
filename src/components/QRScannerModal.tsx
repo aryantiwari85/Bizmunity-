@@ -1,20 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
-import {
-  X,
-  Camera,
-  Upload,
-  AlertCircle,
-  CheckCircle2,
-  Sparkles,
-  Building2,
-  User,
-  ArrowRight,
-  Loader2,
-  Flame,
-  Award,
-  Calendar,
-} from 'lucide-react';
+import { X, Camera, Upload, AlertCircle, Sparkles, Building2, User, Flame, Keyboard, ImageUp } from 'lucide-react';
+import { AnimatePresence, m } from 'motion/react';
+import { Button, IconButton, SegmentedControl, SPRING_SHEET, EASE } from '../android/ds';
 import { useAuth } from '../context/AuthContext';
 import { performCommunityCheckIn } from '../firebase/firestoreService';
 import { parseQRPayload } from '../utils/bizmunityLogic';
@@ -24,6 +12,7 @@ interface QRScannerModalProps {
   onClose: () => void;
   onScannedUser: (userId: string) => void;
   onScannedBusiness: (communityId: string) => void;
+  onScannedInvite?: (code: string) => void;
 }
 
 export const QRScannerModal: React.FC<QRScannerModalProps> = ({
@@ -31,6 +20,7 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
   onClose,
   onScannedUser,
   onScannedBusiness,
+  onScannedInvite,
 }) => {
   const { currentUser } = useAuth();
   const [activeMode, setActiveMode] = useState<'camera' | 'upload' | 'manual'>('camera');
@@ -204,6 +194,18 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
         }, 1200);
       }
       // 3. COMMUNITY PROFILE QR
+      else if (parsed.type === 'invite' && parsed.inviteCode) {
+        setScanResult({
+          type: 'community',
+          title: `Invite${parsed.name ? `: ${parsed.name}` : ''}`,
+          description: 'Opening the invite…',
+          data: parsed,
+        });
+        setTimeout(() => {
+          onClose();
+          onScannedInvite?.(parsed.inviteCode!);
+        }, 900);
+      }
       else if (parsed.type === 'community' && parsed.communityId) {
         setScanResult({
           type: 'community',
@@ -260,247 +262,258 @@ export const QRScannerModal: React.FC<QRScannerModalProps> = ({
     handleDecodedText(manualInput.trim());
   };
 
+  const modeOptions: { value: 'camera' | 'upload' | 'manual'; label: React.ReactNode }[] = [
+    { value: 'camera', label: <span className="flex items-center gap-1.5"><Camera className="h-4 w-4" />Camera</span> },
+    { value: 'upload', label: <span className="flex items-center gap-1.5"><Upload className="h-4 w-4" />Upload</span> },
+    { value: 'manual', label: <span className="flex items-center gap-1.5"><Keyboard className="h-4 w-4" />Code</span> },
+  ];
+  const corner = 'pointer-events-none absolute h-9 w-9 border-accent';
+  const resultIcon = !scanResult
+    ? null
+    : scanResult.type === 'user'
+      ? <User className="h-7 w-7" />
+      : scanResult.type === 'community'
+        ? <Building2 className="h-7 w-7" />
+        : scanResult.type === 'checkin'
+          ? <Flame className="h-7 w-7" />
+          : <AlertCircle className="h-7 w-7" />;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fade-in select-none">
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl w-full max-w-sm overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+    <m.div
+      className="fixed inset-0 z-50 flex select-none items-end justify-center bg-[#0b1b3f]/45"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.2 }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Scan QR"
+      data-testid="qr-scanner"
+    >
+      <m.div
+        className="flex max-h-[94vh] w-full max-w-[520px] flex-col overflow-hidden rounded-t-[28px] bg-white shadow-float"
+        style={{ paddingBottom: 'var(--sab, env(safe-area-inset-bottom))' }}
+        initial={{ y: '100%' }}
+        animate={{ y: 0, transition: SPRING_SHEET }}
+      >
+        <div className="flex shrink-0 justify-center pt-2.5">
+          <span className="h-1.5 w-10 rounded-full bg-divider" />
+        </div>
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-zinc-100 dark:border-zinc-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-            <h3 className="font-black text-sm text-zinc-900 dark:text-white">
-              Bizmunity QR Scanner
-            </h3>
+        <div className="flex shrink-0 items-center gap-3 px-4 pb-3 pt-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="truncate text-title font-bold text-ink">Scan QR</h3>
+            <p className="flex items-center gap-1.5 truncate text-xs text-muted">
+              <span className={`h-2 w-2 shrink-0 rounded-full ${scannerStarted ? 'bg-success' : 'bg-subtle'}`} />
+              Profiles, communities, invites and check-ins
+            </p>
           </div>
-          <button onClick={onClose} className="p-1.5 text-zinc-400 hover:text-zinc-600 rounded-full">
-            <X className="w-5 h-5" />
-          </button>
+          <IconButton label="Close" tone="surface" onClick={onClose}>
+            <X className="h-5 w-5" />
+          </IconButton>
         </div>
 
-        {/* Mode Selector Tabs */}
-        <div className="p-2 border-b border-zinc-100 dark:border-zinc-800/80 bg-zinc-50 dark:bg-zinc-950 flex gap-1">
-          <button
-            onClick={() => {
-              setActiveMode('camera');
+        {/* Mode selector */}
+        <div className="shrink-0 px-4 pb-3">
+          <SegmentedControl
+            id="scan-mode"
+            options={modeOptions}
+            value={activeMode}
+            onChange={(v) => {
+              setActiveMode(v);
               setScanResult(null);
             }}
-            className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-              activeMode === 'camera'
-                ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400 shadow-sm'
-                : 'text-zinc-500 hover:text-zinc-800'
-            }`}
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span>Camera</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveMode('upload');
-              setScanResult(null);
-            }}
-            className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-              activeMode === 'upload'
-                ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400 shadow-sm'
-                : 'text-zinc-500 hover:text-zinc-800'
-            }`}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Upload Image</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveMode('manual');
-              setScanResult(null);
-            }}
-            className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-              activeMode === 'manual'
-                ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400 shadow-sm'
-                : 'text-zinc-500 hover:text-zinc-800'
-            }`}
-          >
-            <span>Enter Code</span>
-          </button>
+          />
         </div>
 
-        {/* Viewport & Scan Area */}
-        <div className="p-5 flex-1 flex flex-col items-center justify-center text-center overflow-y-auto">
-          {cameraError && (
-            <div className="w-full mb-3 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{cameraError}</span>
-            </div>
-          )}
+        {/* Viewport & scan area */}
+        <div className="flex min-h-[400px] flex-1 flex-col items-center overflow-y-auto overscroll-contain px-4 pb-5 pt-1 text-center">
+          <AnimatePresence initial={false}>
+            {cameraError && activeMode !== 'manual' && !scanResult && (
+              <m.div
+                key="camerr"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                role="alert"
+                className="mb-3 flex w-full items-start gap-2.5 rounded-input bg-accent-soft px-4 py-3 text-left text-sm text-ink"
+                data-testid="camera-error"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                <span className="min-w-0">{cameraError}</span>
+              </m.div>
+            )}
+          </AnimatePresence>
 
           {scanResult ? (
-            <div className="p-5 w-full bg-zinc-50 dark:bg-zinc-800/80 rounded-3xl border border-zinc-200 dark:border-zinc-700 space-y-4 animate-scale-up">
-              {/* Check-In Celebration Display */}
+            <m.div
+              initial={{ opacity: 0, scale: 0.94 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.28, ease: EASE }}
+              className="w-full space-y-4 py-2"
+              data-testid="scan-result"
+            >
               {scanResult.isCheckIn ? (
-                <div className="space-y-3">
-                  <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-amber-500 to-orange-600 text-white flex items-center justify-center mx-auto shadow-lg shadow-orange-500/35">
-                    <Flame className="w-9 h-9 fill-current animate-pulse" />
-                  </div>
-
+                <div className="space-y-4">
+                  <m.div
+                    initial={{ scale: 0.4, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    transition={{ type: 'spring', stiffness: 520, damping: 16, delay: 0.05 }}
+                    className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-accent text-white shadow-[0_10px_30px_rgb(255_122_0/0.35)]"
+                  >
+                    <Flame className="h-10 w-10 fill-white" />
+                  </m.div>
                   <div className="space-y-1">
-                    <span className="inline-block px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30">
-                      Check-In Verified
+                    <span className="inline-block rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold text-accent">
+                      {scanResult.alreadyCheckedIn ? 'Already checked in' : 'Check-in verified'}
                     </span>
-                    <h4 className="text-2xl font-black text-zinc-900 dark:text-white flex items-center justify-center gap-1.5 pt-1">
-                      🔥 Day {scanResult.streak} Streak
-                    </h4>
-                    <p className="text-base font-extrabold text-orange-600 dark:text-orange-400">
-                      +{scanResult.pointsEarned || 10} Points
-                    </p>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 font-semibold">
-                      {scanResult.communityName}
-                    </p>
+                    <h4 className="pt-1 text-display font-bold leading-tight text-ink">Day {scanResult.streak} streak</h4>
+                    {!scanResult.alreadyCheckedIn && (
+                      <m.p
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ delay: 0.2, duration: 0.3, ease: EASE }}
+                        className="text-lg font-bold text-accent"
+                      >
+                        +{scanResult.pointsEarned || 10} points
+                      </m.p>
+                    )}
+                    {scanResult.communityName && <p className="text-sm text-muted">{scanResult.communityName}</p>}
                   </div>
 
                   {!scanResult.alreadyCheckedIn ? (
-                    <div className="p-3.5 bg-white dark:bg-zinc-900 rounded-2xl border border-orange-500/30 space-y-2.5 text-left shadow-sm">
+                    <div className="space-y-2.5 rounded-card bg-surface p-4 text-left">
                       {scanResult.milestoneReward && (
-                        <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center gap-2 text-xs font-bold text-amber-700 dark:text-amber-300">
-                          <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
-                          <span>Milestone Unlocked: {scanResult.milestoneReward}</span>
+                        <div className="flex items-center gap-2 rounded-2xl bg-white px-3 py-2.5 text-sm font-semibold text-ink">
+                          <Sparkles className="h-4 w-4 shrink-0 text-accent" />
+                          <span className="min-w-0">Milestone unlocked: {scanResult.milestoneReward}</span>
                         </div>
                       )}
-
-                      <div className="p-2.5 bg-zinc-50 dark:bg-zinc-800/60 rounded-xl space-y-1">
-                        <span className="text-[10px] uppercase font-bold text-zinc-400 block">
-                          Tomorrow:
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <span className="text-muted">Tomorrow</span>
+                        <span className="flex items-center gap-1.5 font-semibold text-ink">
+                          <Flame className="h-4 w-4 text-accent" /> Day {(scanResult.streak || 1) + 1} · +{scanResult.pointsEarned || 10} pts
                         </span>
-                        <div className="flex items-center justify-between text-xs font-black text-zinc-800 dark:text-zinc-200">
-                          <span className="flex items-center gap-1">
-                            🔥 Day {(scanResult.streak || 1) + 1}
-                          </span>
-                          <span className="text-orange-600 dark:text-orange-400 font-extrabold">
-                            +{scanResult.pointsEarned || 10} Points
-                          </span>
-                        </div>
                       </div>
-
-                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center font-medium">
-                        Continue increasing the streak every day!
-                      </p>
+                      <p className="text-center text-xs text-muted">Check in every day to keep the streak going.</p>
                     </div>
                   ) : (
-                    <div className="p-3.5 bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-600 dark:text-zinc-300 text-center space-y-1">
-                      <p className="font-extrabold text-zinc-900 dark:text-white">
-                        Already Checked In Today!
-                      </p>
-                      <p className="text-[11px] text-zinc-500">
-                        Current Streak: <strong className="text-orange-600">Day {scanResult.streak || 1}</strong>
-                      </p>
-                      <p className="text-[11px] text-zinc-400">
-                        Come back tomorrow to continue your streak to Day {(scanResult.streak || 1) + 1}!
+                    <div className="space-y-1 rounded-card bg-surface p-4 text-sm">
+                      <p className="font-semibold text-ink">You've already checked in today</p>
+                      <p className="text-muted">
+                        Come back tomorrow to reach Day {(scanResult.streak || 1) + 1}.
                       </p>
                     </div>
                   )}
 
-                  <button
-                    onClick={onClose}
-                    className="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white font-bold text-xs rounded-2xl shadow-lg shadow-orange-500/25 active:scale-95 transition"
-                  >
+                  <Button full size="lg" onClick={onClose}>
                     Done
-                  </button>
+                  </Button>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  <div className="w-12 h-12 rounded-full bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
-                    <CheckCircle2 className="w-6 h-6" />
+                <div className="space-y-4">
+                  <m.div
+                    initial={{ scale: 0.5, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    transition={{ type: 'spring', stiffness: 520, damping: 18 }}
+                    className={`mx-auto flex h-16 w-16 items-center justify-center rounded-full ${
+                      scanResult.type === 'unknown' ? 'bg-[#fdecec] text-error' : 'bg-accent-soft text-accent'
+                    }`}
+                  >
+                    {resultIcon}
+                  </m.div>
+                  <div>
+                    <h4 className="text-lg font-bold text-ink">{scanResult.title.replace(/^\p{Extended_Pictographic}\s*/u, '')}</h4>
+                    <p className="mx-auto mt-1 max-w-[300px] text-sm text-muted">{scanResult.description}</p>
                   </div>
-                  <h4 className="font-bold text-sm text-zinc-900 dark:text-white">
-                    {scanResult.title}
-                  </h4>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    {scanResult.description}
-                  </p>
-
-                  <button
+                  <Button
+                    full
+                    variant="secondary"
                     onClick={() => {
                       setScanResult(null);
                       setActiveMode('camera');
                     }}
-                    className="w-full py-2 bg-zinc-200 dark:bg-zinc-700 hover:bg-zinc-300 font-bold text-xs rounded-xl transition"
                   >
-                    Scan Another Code
-                  </button>
+                    Scan another code
+                  </Button>
                 </div>
               )}
-            </div>
+            </m.div>
           ) : (
             <>
               {activeMode === 'camera' && (
-                <div className="w-full flex flex-col items-center">
-                  <div className="relative w-64 h-64 rounded-3xl overflow-hidden border-2 border-orange-500 bg-black shadow-inner flex items-center justify-center">
-                    <div id="qr-reader-viewport" className="w-full h-full"></div>
-
-                    {/* Laser Scanner Animation */}
-                    <div className="absolute inset-0 border-4 border-orange-500/30 rounded-3xl pointer-events-none">
-                      <div className="w-full h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 shadow-lg shadow-orange-500/80 animate-scan-pulse" />
+                <div className="flex w-full flex-col items-center py-2">
+                  <div className="relative h-[264px] w-[264px]">
+                    <div className="absolute inset-[6px] overflow-hidden rounded-[22px] bg-navy">
+                      <div id="qr-reader-viewport" className="h-full w-full"></div>
+                      {!scannerStarted && (
+                        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/70">
+                          <Camera className="h-8 w-8" />
+                          <span className="text-xs font-medium">Starting camera…</span>
+                        </div>
+                      )}
+                      {/* scan line: transform only */}
+                      <m.div
+                        aria-hidden
+                        className="pointer-events-none absolute inset-x-4 top-3 h-0.5 rounded-full bg-accent shadow-[0_0_12px_2px_rgb(255_122_0/0.6)]"
+                        animate={{ y: [0, 222, 0] }}
+                        transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+                      />
                     </div>
+                    {/* corner brackets */}
+                    <span className={`${corner} left-0 top-0 rounded-tl-[26px] border-l-4 border-t-4`} />
+                    <span className={`${corner} right-0 top-0 rounded-tr-[26px] border-r-4 border-t-4`} />
+                    <span className={`${corner} bottom-0 left-0 rounded-bl-[26px] border-b-4 border-l-4`} />
+                    <span className={`${corner} bottom-0 right-0 rounded-br-[26px] border-b-4 border-r-4`} />
                   </div>
-                  <p className="text-[11px] text-zinc-400 mt-3">
-                    Align Bizmunity QR code inside square frame to scan automatically
-                  </p>
+                  <p className="mt-4 max-w-[260px] text-sm text-muted">Point your camera at a Bizmunity QR. It scans automatically.</p>
                 </div>
               )}
 
               {activeMode === 'upload' && (
-                <div className="w-full flex flex-col items-center py-4">
-                  <label className="w-full py-8 border-2 border-dashed border-orange-500/50 hover:border-orange-500 rounded-3xl flex flex-col items-center justify-center gap-2 cursor-pointer bg-zinc-50 dark:bg-zinc-900 transition">
-                    <Upload className="w-8 h-8 text-orange-500" />
-                    <span className="font-bold text-xs text-zinc-800 dark:text-zinc-200">
-                      Select QR Code from Gallery / Files
+                <m.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.24, ease: EASE }} className="flex w-full flex-col items-center py-2">
+                  <label className="press-soft flex w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-card border-2 border-dashed border-divider bg-surface px-6 py-10">
+                    <span className="flex h-14 w-14 items-center justify-center rounded-full bg-white text-accent">
+                      <ImageUp className="h-6 w-6" />
                     </span>
-                    <span className="text-[10px] text-zinc-400">
-                      PNG, JPG, or Screenshot supported
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                    />
+                    <span className="text-sm font-semibold text-ink">Choose a QR image</span>
+                    <span className="text-xs text-muted">From your gallery or a screenshot (PNG, JPG)</span>
+                    <input type="file" accept="image/*" onChange={handleFileUpload} className="hidden" />
                   </label>
+                  {processing && <p className="mt-3 text-sm text-muted">Reading the QR…</p>}
                   <div id="qr-upload-sandbox" className="hidden"></div>
-                </div>
+                </m.div>
               )}
 
               {activeMode === 'manual' && (
-                <form onSubmit={handleManualSubmit} className="w-full space-y-3 py-4 text-left">
-                  <div>
-                    <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1">
-                      Paste or Type QR Payload / Code
-                    </label>
+                <m.form
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.24, ease: EASE }}
+                  onSubmit={handleManualSubmit}
+                  className="w-full space-y-3 py-2 text-left"
+                >
+                  <label htmlFor="qr-manual" className="block text-sm font-medium text-ink">
+                    Paste or type the QR code
+                  </label>
+                  <div className="ds-field relative rounded-input bg-surface p-4">
                     <textarea
+                      id="qr-manual"
                       rows={4}
                       value={manualInput}
                       onChange={(e) => setManualInput(e.target.value)}
                       placeholder='e.g. {"type":"checkin", "communityId":"...", "checkInCode":"..."}'
-                      className="w-full p-2.5 text-xs rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-zinc-900 dark:text-white"
+                      className="w-full resize-none bg-transparent text-sm text-ink placeholder:text-subtle focus:outline-none"
                     />
                   </div>
-                  <button
-                    type="submit"
-                    disabled={processing || !manualInput.trim()}
-                    className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-1.5"
-                  >
-                    {processing ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <>
-                        <span>Submit Code</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </>
-                    )}
-                  </button>
-                </form>
+                  <Button type="submit" full size="lg" arrow loading={processing} disabled={processing || !manualInput.trim()}>
+                    Submit code
+                  </Button>
+                </m.form>
               )}
             </>
           )}
         </div>
-      </div>
-    </div>
+      </m.div>
+    </m.div>
   );
 };
